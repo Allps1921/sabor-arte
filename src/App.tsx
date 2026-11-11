@@ -946,7 +946,7 @@ function Sidebar({
   }, [settingsMenuOpen]);
   const items: [string, IconName, string?][] = [
     ["Dashboard", "dashboard"],
-    ["Operações", "route", "8"],
+    ["Operações", "route"],
     ["Clientes", "clients"],
     ["Equipe", "team"],
     ["Produtos", "product"],
