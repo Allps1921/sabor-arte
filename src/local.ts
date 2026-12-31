@@ -45,6 +45,18 @@ function meters(a: { lat: number; lng: number }, b: { lat: number; lng: number }
 // O CEP aponta para o trecho da rua, não para a porta: a tolerância é folgada.
 const NEAR_METERS = 500;
 
+export type CheckinPlace = { status: "perto" | "longe" | "imprecisa" | "sem-localizacao" | "sem-ponto"; meters?: number; reason?: string };
+
+/** Compara a posição do aparelho com o ponto do CEP. Não guarda latitude nem longitude. */
+export function proximity(place: Place | null, geo = ""): CheckinPlace {
+  const [lat, lng] = geo.split(",").map((part) => Number(part.trim() || NaN));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return { status: "sem-ponto" };
+  if (!place) return { status: "sem-localizacao" };
+  if (place.accuracy > NEAR_METERS) return { status: "imprecisa" };
+  const distance = meters(place, { lat, lng });
+  return { status: distance - place.accuracy > NEAR_METERS ? "longe" : "perto", meters: Math.round(distance) };
+}
+
 /** `geo` é o ponto aproximado do CEP do cliente, no formato "lat, lng". */
 export function describePlace(photo: string, geo = "") {
   const place = readPlace(photo);

@@ -4492,3 +4492,12 @@ textarea:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .expiry-warning { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--danger-soft); color: var(--danger-text); font-size: 14px; }
 @media (max-width: 860px) { .dash-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 640px) { .dash-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash-head button { width: 100%; justify-content: center; } }
+
+.checkin-away { display: grid; gap: 10px; margin: 12px 0; padding: 14px; border-radius: 12px; background: var(--danger-soft); color: var(--danger-text); text-align: left; }
+.checkin-away p { margin: 0; font-weight: 600; }
+.checkin-away label { display: grid; gap: 6px; font-size: 14px; }
+.checkin-away textarea { min-height: 72px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: inherit; }
+.permissions { display: grid; gap: 12px; }
+.permissions p, .permissions ul { margin: 0; }
+.permissions ul { display: grid; gap: 8px; padding-left: 20px; }
+.permissions button { min-height: 44px; justify-content: center; }

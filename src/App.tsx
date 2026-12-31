@@ -1,7 +1,7 @@
 import { useCallback, createContext, useContext, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { ApiError, InviteForm, ManageTechnician, RenewLink, SetPassword, SignIn, demo, request, useOperation, type Operation } from "./operacao";
 import { Apresentacao, Cortina, Selo, apresentacaoVista, useQuadros, type Quadro } from "./quadros";
-import { currentPosition, formatCep, formatCnpj, stampPlace, useLocationGate } from "./local";
+import { currentPosition, formatCep, formatCnpj, proximity, stampPlace, useLocationGate, type CheckinPlace } from "./local";
 import { DIAS_DE_VALIDADE, avisosDe, diasParaVencer, useAvisos } from "./avisos";
 import { useArrasteParaFechar } from "./arraste";
 import { DOCUMENTOS, Documento } from "./textos";
@@ -126,6 +126,7 @@ type Visit = {
   checklistSnapshot?: ChecklistConfig;
   addenda?: { correctionId: number; moduleId: number; authorId: string; at: string; reason: string; report: VisitReport }[];
   checkedIn?: boolean;
+  checkinPlace?: CheckinPlace;
   correction?: { visitId: number; moduleId: number; usedAt?: string };
   waitingReason?: string;
   guidance?: string;
@@ -838,6 +839,7 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
     (id) => visitModules.find((module) => module.id === id)?.title ?? "atividade",
     (idle) => { if (!pending && !retry) void refresh(true, idle); }, notify);
   const operationStatus = <>
+    {operation?.person.role === "manager" && <Permissoes personId={operation.person.id} />}
     {pending && <div className="toast" role="status">{pending === "refresh" ? "Atualizando dados do servidor…" : "Salvando no servidor…"}</div>}
     {(saveError || authError) && <div className="operation-error" role="alert">
       <p>{saveError || authError}</p>
@@ -3004,6 +3006,32 @@ function ConnectionState({ remote, className = "" }: { remote: boolean; classNam
   </div>;
 }
 
+/** Primeira entrada no aparelho: pede de uma vez o que o app vai usar. */
+function Permissoes({ personId, tech = false }: { personId: string; tech?: boolean }) {
+  const key = `sabor-e-arte.permissoes.${personId}`;
+  const canNotify = "Notification" in window;
+  const [open, setOpen] = useState(() => !localStorage.getItem(key) && (tech || (canNotify && Notification.permission === "default")));
+  const done = () => { localStorage.setItem(key, "1"); setOpen(false); };
+  if (!open) return null;
+  return <Modal title="Permissões do app" close={done}>
+    <div className="permissions">
+      <p>Para funcionar neste aparelho, o app vai pedir:</p>
+      <ul>
+        {tech && <li><b>Localização</b> para conferir a chegada à loja e registrar onde as fotos foram tiradas.</li>}
+        {canNotify && <li><b>Notificações</b> para os avisos do app.</li>}
+      </ul>
+      {tech && <p>A câmera é liberada pelo próprio celular na hora da foto.</p>}
+      <button type="button" className="primary" onClick={() => {
+        // Os dois pedidos partem do mesmo toque: o iPhone exige isso para notificações.
+        if (canNotify && Notification.permission === "default") void Notification.requestPermission();
+        if (tech) void currentPosition();
+        done();
+      }}>Permitir</button>
+      <button type="button" className="secondary" onClick={done}>Agora não</button>
+    </div>
+  </Modal>;
+}
+
 function LocationNotice({ gate }: { gate: ReturnType<typeof useLocationGate> }) {
   if (gate.ready) return null;
   return <div className="location-notice" role="status">
@@ -3284,6 +3312,10 @@ function TechnicianApp({
   const [legal, setLegal] = useState("");
   const [confirmed, setConfirmed] = useState("");
   const [justCheckedIn, setJustCheckedIn] = useState(false);
+  // Check-in fora da loja: aguarda o motivo antes de iniciar.
+  const [away, setAway] = useState<CheckinPlace | null>(null);
+  const [awayReason, setAwayReason] = useState("");
+  const [locating, setLocating] = useState(false);
   // Uma visita em andamento tem prioridade: a apresentação espera a próxima entrada.
   const [introduction, setIntroduction] = useState(() => !visit && !sentVisitId && !apresentacaoVista(personId)
     && !visits.some((record) => record.status === "progress" && !record.occurrence));
@@ -3291,6 +3323,15 @@ function TechnicianApp({
   const sending = submission?.status === "sending";
   const failed = submission?.status === "failed";
   const touch = () => setDirty(true);
+  const checkIn = (checkinPlace: CheckinPlace) =>
+    void submit("checkin", (confirm) => updateVisit({ status: "progress", checkedIn: true, checkinPlace }, undefined, undefined, "", confirm));
+  const locateAndCheckIn = async () => {
+    setLocating(true);
+    const found = proximity(geo ? await currentPosition() : null, geo);
+    setLocating(false);
+    if (found.status === "perto" || found.status === "sem-ponto") { setAway(null); checkIn(found); }
+    else setAway(found);
+  };
   const started = !!visit?.checkedIn;
   const completedModules = visit?.modules ?? [];
   // O encerramento técnico não é uma pesquisa de satisfação. A avaliação do cliente
@@ -3521,6 +3562,7 @@ function TechnicianApp({
           onIntroduction={() => setIntroduction(true)} onDocument={setLegal} />}
         {legal && <Modal title={legal} close={() => setLegal("")}><Documento nome={legal} /></Modal>}
         {introduction && <Apresentacao pessoa={personId} fechar={() => setIntroduction(false)} />}
+        {remote && !introduction && <Permissoes personId={personId} tech />}
         {toast && (
           <div className="toast" role="status">
             <Icon name="check" />
@@ -3627,10 +3669,19 @@ function TechnicianApp({
                 <div><dt>Motivo</dt><dd>{visit.kind}</dd></div>
               </dl>
             {submissionNote}
-            <button type="button" className="tech-primary" disabled={sending} data-sending={sending} onClick={() => {
-              void submit("checkin", (confirm) => updateVisit({ status: "progress", checkedIn: true }, undefined, undefined, "", confirm));
-            }}>
-              {sending ? "Registrando check-in…" : failed ? "Tentar registrar o check-in novamente" : "Iniciar visita e registrar check-in"}
+            {away && <div className="checkin-away" role="alert">
+              <p>{away.status === "longe" ? `Você está a cerca de ${(away.meters! / 1000).toFixed(1).replace(".", ",")} km do CEP da loja.`
+                : away.status === "imprecisa" ? "A localização do aparelho está imprecisa."
+                : "Não foi possível obter sua localização. Libere o acesso nas permissões do aparelho."}</p>
+              <label>Por que está iniciando assim?
+                <textarea value={awayReason} maxLength={500} onChange={(event) => setAwayReason(event.target.value)} />
+              </label>
+              <button type="button" className="secondary" disabled={sending || locating} onClick={() => void locateAndCheckIn()}>Verificar localização de novo</button>
+            </div>}
+            <button type="button" className="tech-primary" disabled={sending || locating || (!!away && !awayReason.trim())} data-sending={sending}
+              onClick={() => { if (away) checkIn({ ...away, reason: awayReason.trim() }); else void locateAndCheckIn(); }}>
+              {sending ? "Registrando check-in…" : locating ? "Conferindo sua localização…" : failed ? "Tentar registrar o check-in novamente"
+                : away ? "Iniciar mesmo assim e avisar a gestão" : "Iniciar visita e registrar check-in"}
             </button>
             </section>
           </>

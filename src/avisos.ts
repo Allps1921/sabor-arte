@@ -8,11 +8,12 @@ type Visita = {
   movements?: { from: string; to: string; at: string }[];
   modules?: { id: number; savedAt: string }[];
   occurrence?: { title: string; createdAt: string };
+  checkinPlace?: { status: string; meters?: number; reason?: string };
   draft?: Lote; report?: Lote; addenda?: { report: Lote }[];
 };
 type Lote = { lot?: string; expiry?: string; sentAt?: string };
 
-export type Aviso = { key: string; visitId: number; at: string; title: string; text: string; urgente?: "atraso" | "validade" };
+export type Aviso = { key: string; visitId: number; at: string; title: string; text: string; urgente?: "atraso" | "validade" | "local" };
 
 const ETAPAS: Record<string, string> = { planned: "A fazer", progress: "Em andamento", waiting: "Aguardando", analysis: "Em revisão", done: "Concluído" };
 export const TOLERANCIA_MINUTOS = 15;
@@ -62,6 +63,14 @@ export function avisosDe(visits: Visita[], now: Date, atividade: (id: number) =>
     if (visit.occurrence) add("novo", visit.occurrence.createdAt, `Novo registro: ${visit.client}`, `${visit.occurrence.title} (${visit.tech})`);
     const late = inicioDoAtraso(visit);
     if (late && late <= now) add("atraso", late.toISOString(), `Atraso: ${visit.client}`, `${visit.tech} ainda não fez o check-in (previsto ${visit.date} ${visit.time}).`, "atraso");
+    const where = visit.checkinPlace;
+    const startedAt = visit.movements?.find((move) => move.from === "planned" && move.to === "progress")?.at;
+    if (where && where.status !== "perto" && startedAt && visit.status !== "done") {
+      const far = where.meters === undefined ? "" : where.meters < 1000 ? `${where.meters} m` : `${(where.meters / 1000).toFixed(1).replace(".", ",")} km`;
+      if (where.status === "sem-ponto") add("local", startedAt, `Distância não conferida: ${visit.client}`, "O cadastro da loja não tem o ponto do CEP. Edite e salve o cliente.");
+      else add("local", startedAt, `Check-in fora da loja: ${visit.client}`,
+        `${visit.tech} ${where.status === "longe" ? `estava a cerca de ${far} do CEP` : where.status === "imprecisa" ? "estava com localização imprecisa" : "estava sem localização"}. Motivo: ${where.reason}`, "local");
+    }
     const expiring = validadeProxima(visit, now);
     if (expiring) add(`validade:${expiring.expiry}`, expiring.at, `Validade próxima: ${visit.client}`, expiring.text, "validade");
   }
@@ -86,7 +95,8 @@ export function useAvisos(visits: Visita[], enabled: boolean, atividade: (id: nu
   ler: (ocioso: boolean) => void, anunciar: (text: string) => void) {
   const [now, setNow] = useState(() => new Date());
   const [unread, setUnread] = useState<string[]>([]);
-  const [permission, setPermission] = useState(() => podeAvisarNoSistema() ? Notification.permission : "unsupported");
+  const [, setAsked] = useState("");
+  const permission = podeAvisarNoSistema() ? Notification.permission : "unsupported";
   const known = useRef<Set<string> | null>(null);
   const touched = useRef(false);
   const callbacks = useRef({ ler, anunciar, atividade });
@@ -122,7 +132,7 @@ export function useAvisos(visits: Visita[], enabled: boolean, atividade: (id: nu
     if (!fresh.length) return;
     for (const item of fresh) { known.current.add(item.key); void avisarNoSistema(item); }
     setUnread((current) => [...fresh.map((item) => item.key), ...current]);
-    callbacks.current.anunciar(fresh.length === 1 ? `${fresh[0].title}. ${fresh[0].text}` : `${fresh.length} novidades no quadro. ${fresh[0].title}.`);
+    callbacks.current.anunciar(fresh.length === 1 ? `${fresh[0].title}. ${fresh[0].text}` : `${fresh.length} novidades no quadro. ${(fresh.find((item) => item.urgente) ?? fresh[0]).title}.`);
   }, [list, enabled]);
 
   /** Mudanças feitas pelo próprio gestor não viram aviso. */
@@ -133,6 +143,6 @@ export function useAvisos(visits: Visita[], enabled: boolean, atividade: (id: nu
   return {
     list, unread: pendentes, ignorar, permission,
     markRead: () => setUnread([]),
-    askPermission: async () => { if (podeAvisarNoSistema()) setPermission(await Notification.requestPermission()); },
+    askPermission: async () => { if (podeAvisarNoSistema()) setAsked(await Notification.requestPermission()); },
   };
 }

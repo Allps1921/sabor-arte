@@ -21,7 +21,7 @@ const visitKinds = new Set([
 ]);
 const linkedKinds = new Set(["Ocorrência", "Solicitação da loja", "Pedido de edição"]);
 const managementFields = ["tech", "date", "period", "time", "status", "waitingReason", "guidance", "survey", "movements"];
-const fieldFields = ["status", "checkedIn", "draft", "report", "modules", "waitingReason", "movements"];
+const fieldFields = ["status", "checkedIn", "checkinPlace", "draft", "report", "modules", "waitingReason", "movements"];
 const visitFields = [
   "id", "client", "code", "city", "kind", "alert", "need", "occurrence", "correction", "addenda",
   ...managementFields, ...fieldFields,
@@ -158,6 +158,15 @@ function validateVisitShape(visit) {
     "Descrição ou orientação inválida.");
   requireRule(visit.status !== "waiting" || required(visit.waitingReason, 2000), "Informe o motivo da espera.");
   requireRule(visit.checkedIn === undefined || typeof visit.checkedIn === "boolean", "Check-in inválido.");
+  if (visit.checkinPlace !== undefined) {
+    const value = visit.checkinPlace;
+    requireRule(shape(value, ["status", "meters", "reason"])
+      && ["perto", "longe", "imprecisa", "sem-localizacao", "sem-ponto"].includes(value.status)
+      && (value.meters === undefined || (Number.isInteger(value.meters) && value.meters >= 0))
+      && optional(value.reason, 500), "Localização do check-in inválida.");
+    requireRule(["perto", "sem-ponto"].includes(value.status) || required(value.reason, 500),
+      "Informe por que o check-in está sendo feito fora da loja.");
+  }
   if (visit.period !== undefined) {
     const { period } = visit;
     const day = visit.date.split("/").reverse().join("-");
@@ -202,7 +211,7 @@ function validateFutureDate(visit, now) {
 }
 
 function validateCreation(next, person, linkedVisit, now) {
-  requireRule(next.report === undefined && next.draft === undefined && !next.checkedIn && !next.modules?.length
+  requireRule(next.report === undefined && next.draft === undefined && !next.checkedIn && !next.checkinPlace && !next.modules?.length
     && (next.movements === undefined || (Array.isArray(next.movements) && !next.movements.length))
     && next.addenda === undefined && !next.survey && !next.alert && !next.waitingReason,
   "Uma atividade nova não pode trazer dados de execução.");
@@ -307,6 +316,7 @@ function validateTechnician(next, previous, context, person, now) {
     requireRule(approval?.status === "done" && approval.tech === person.name && !details?.usedAt
       && details?.visitId === previous.id && ["analysis", "done"].includes(previous.status) && next.status === "analysis"
       && next.report && next.checkedIn === previous.checkedIn && isDeepStrictEqual(next.draft, previous.draft)
+      && isDeepStrictEqual(next.checkinPlace, previous.checkinPlace)
       && next.modules?.length === previous.modules?.length
       && next.modules?.every((item, index) => item.id === details.moduleId || isDeepStrictEqual(item, previous.modules[index])),
     "A visita enviada é imutável. Solicite autorização para registrar um adendo.", 403);
@@ -327,6 +337,8 @@ function validateTechnician(next, previous, context, person, now) {
     requireRule(start <= today && today <= end, "O check-in deve ocorrer na data ou no período agendado.", 409);
     return next;
   }
+  // A localização é registrada uma única vez, no check-in.
+  requireRule(isDeepStrictEqual(next.checkinPlace, previous.checkinPlace), "A localização do check-in não pode ser alterada.", 403);
   requireRule(previous.status === "progress" && previous.checkedIn && next.checkedIn
     && ["progress", "analysis"].includes(next.status), "A visita não está disponível para execução.", 409);
   const previousModules = previous.modules ?? [];
