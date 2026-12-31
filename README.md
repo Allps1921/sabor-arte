@@ -1,121 +1,57 @@
 # Sabor e Arte · +Gestão
 
-Protótipo de apresentação para acompanhar visitas técnicas, qualidade e operações em supermercados e padarias parceiros. O projeto reúne uma visão administrativa e uma jornada mobile para o técnico de campo.
+Aplicação para agendar visitas técnicas, registrar o atendimento em loja e encaminhar ocorrências para revisão. A gestão acompanha a operação pelo Kanban. O técnico só recebe as visitas atribuídas a ele.
 
-Os dados exibidos são fictícios. Esta versão é uma aplicação frontend de demonstração: não há banco de dados, API, autenticação ou integração entre dispositivos.
+## Desenvolvimento
 
-## Tecnologias atuais
+Use Node.js 22.13+ e pnpm.
 
-- React 19 e TypeScript
-- Vite 8
-- Tailwind CSS 4 e CSS em `src/index.css`
-- Service worker e manifesto web para suporte básico a PWA
-- pnpm para gerenciamento de dependências
-
-O código atual utiliza React com Vite. Next.js, serviços em nuvem e processamento analítico no servidor não estão implementados neste repositório.
-
-## Como executar
-
-Requisitos: Node.js e pnpm instalados.
-
-```bash
-pnpm install
+```sh
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-O servidor usa a porta indicada por `PORT`, ou `8443` por padrão. Em um ambiente Figma Make com servidor já ativo, utilize o painel de preview existente.
+O Vite usa `PORT`, com padrão de 8443. No Figma Make, use o servidor do painel existente. O modo de desenvolvimento é uma demonstração isolada que salva os dados no navegador. `pnpm build:demo` gera uma cópia estática da demonstração.
 
-```bash
-pnpm build    # gera a versão de produção em dist/
-pnpm preview  # serve a versão gerada
-pnpm format   # executa o formatador configurado
+## Operação com Supabase
+
+1. Use um projeto Supabase dedicado ou aprove o compartilhamento da instância com os demais administradores. Preencha `MIGRATION_DATABASE_URL` com a URL administrativa de **Connect → Session pooler** para aplicar o SQL em `supabase/migrations`. Se usar a CLI, execute os comandos na raiz, com `--workdir "$PWD"` para evitar a seleção de um workspace ancestral.
+2. Mantenha o schema `sabor_arte` fora da lista de schemas expostos pela Data API. Defina a senha do papel `sabor_app` em uma sessão administrativa via `psql`, com `\password sabor_app`. Guarde a senha no cofre da implantação.
+3. Desative cadastros públicos no Supabase Auth. Configure `SUPABASE_SECRET_KEY` somente no servidor. A gestão libera acessos em **Equipe → Convidar pessoa**: o app cria a conta e gera um link de uso único, válido por 72 horas, para a pessoa definir a senha. Gerar outro link para o mesmo e-mail troca a senha e encerra as sessões dela. Para o primeiro gestor, use `node --env-file=.env.local server/convite.mjs email "Nome" manager`. O link usa `APP_ORIGIN`, então só funciona fora desta máquina depois da publicação. Para desativar acesso, marque a pessoa como inativa e revogue-a também no Auth. Mantenha os nomes dos técnicos estáveis enquanto o vínculo operacional usar esse campo.
+4. Copie `.env.example` para `.env.local`. Use a URL do PostgreSQL do Supabase, na porta 5432, com a identidade `sabor_app`. A CA pública da Supabase já está em `certificados/prod-ca-2021.crt`. Em **Settings → API Keys**, copie a chave **Publishable** do mesmo projeto para `SUPABASE_PUBLISHABLE_KEY`. A aplicação verifica cadeia e nome do servidor. Guarde URL, senha e `AUDIT_SECRET` somente no servidor. Gere um segredo de auditoria com pelo menos 32 caracteres aleatórios.
+5. Execute `pnpm build` e `pnpm start`. A API serve o build e escuta em loopback. Configure HTTPS na frente da aplicação e informe a origem externa exata em `APP_ORIGIN`. Para testar diretamente em loopback, use `SABOR_LOCAL=1` com `APP_ORIGIN=http://127.0.0.1:3000`.
+
+O painel começa vazio no ambiente operacional. Crie clientes e fichas de produtos pelo painel. Os técnicos disponíveis para atribuição vêm do cadastro de acesso. Registros da demonstração podem continuar no navegador em seu próprio modo.
+
+## Verificações
+
+```sh
+pnpm check
+pnpm build
+pnpm seguranca
 ```
 
-## Estrutura do projeto
+O gate de segurança aplica a migration e os testes de RLS e grants em PostgreSQL embarcado. Exercita a API com contas de teste, incluindo login, sessão, origem, isolamento entre técnicos, revisão, idempotência, escopo da pesquisa e logout. O Supabase Auth é simulado nesse teste. A homologação com o projeto real deve conferir as contas e o login real, os privilégios no pooler, a CA do endpoint, a exposição da Data API e os cabeçalhos na origem externa.
 
-```text
-.
-├── index.html                    # Documento HTML e ponto de montagem do React
-├── package.json                  # Dependências e scripts
-├── pnpm-lock.yaml                # Versões resolvidas das dependências
-├── tsconfig.json                 # Configuração do TypeScript e alias @/
-├── vite.config.ts                # Vite, React, Tailwind e integração Figma Make
-├── .figma/make/site.json         # Metadados consumidos pela configuração Vite
-├── public/
-│   ├── favicon.png
-│   ├── manifest.webmanifest      # Metadados de instalação do PWA
-│   └── sw.js                    # Cache básico de requisições GET
-└── src/
-    ├── main.tsx                 # Montagem da aplicação e registro do service worker
-    ├── App.tsx                  # Dados fictícios, estado, telas e componentes
-    ├── index.css                # Estilos globais e responsivos
-    ├── vite-env.d.ts
-    └── assets/
-        └── sabor-e-arte-logo.png
+Leia [Fluxo do backend](docs/fluxo-backend.md) e [Arquitetura operacional](docs/backend.md) para as decisões e a cobertura em relação ao plano.
+
+## Aceite do MVP online
+
+Execute a jornada completa em um banco descartável, com login simulado e sem credenciais de produção.
+
+```sh
+pnpm exec playwright install chromium
+pnpm test:mvp
 ```
 
-`dist/` é gerado pelo build e `node_modules/` contém as dependências instaladas.
+O teste cobre login de gestor e técnico, agendamento, execução em tela pequena, retomada, ocorrência e envio com repetição após falha de rede e aprovação. O teste também verifica que o painel continua fechado após o logout se uma resposta de atualização atrasar.
 
-## Arquitetura atual
+Para homologar o MVP com a equipe, use o Supabase real com um gestor e um técnico ativos e confirmados. Valide a mesma jornada com uma visita de homologação. O MVP atual é online. A operação com armazenamento offline, os critérios sanitários UAN e a publicação no ambiente de destino têm validações próprias.
 
-```text
-index.html → src/main.tsx → App
-                              ├─ Painel do gestor → Dashboard, Operações, Clientes,
-                              │                      Equipe, Produtos e Relatórios
-                              └─ Visão do técnico → Agenda → etapas da visita
-```
+## Cloudflare Workers
 
-As telas e os componentes estão concentrados em `src/App.tsx`. O componente `App` controla a visão ativa, filtros e visitas por estado React. Componentes filhos controlam seus próprios formulários, modais e gavetas. Dados iniciais de clientes, equipe e visitas estão definidos no próprio código.
+O build `cf build --mode cloudflare` gera o Worker e os arquivos estáticos do frontend. O Worker recebe `/api` e `/api/*`. A aplicação local continua disponível via `pnpm build` e `pnpm start`.
 
-As visitas do Kanban são gravadas no `localStorage` do navegador, na chave `sabor-e-arte.visits`. Elas permanecem após recarregar nesse mesmo navegador, mas não são compartilhadas entre usuários ou dispositivos. Outros dados e respostas do formulário ficam em memória e podem ser perdidos ao sair da tela ou recarregar.
+Use o perfil `sabor-arte` da CLI. O binding `HYPERDRIVE` usa o recurso da conta do projeto. Em outra conta, ajuste o ID da conta na configuração e informe `SABOR_HYPERDRIVE_ID`. O recurso conecta diretamente ao PostgreSQL do Supabase em São Paulo com o papel restrito `sabor_app`, a CA da Supabase e TLS `verify-full`, com cache de consultas desativado. Os comandos POST verificam a origem HTTPS canônica, configurada no segredo `APP_ORIGIN`. Os outros segredos do Worker são `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` e `AUDIT_SECRET`. As credenciais administrativas continuam locais. [TLS do Hyperdrive](https://developers.cloudflare.com/hyperdrive/configuration/tls-ssl-certificates-for-hyperdrive/)
 
-## Rotas e navegação
-
-O painel usa fragmentos de URL (`hash`), sem biblioteca de roteamento ou rotas no servidor. Ao carregar a aplicação, o hash seleciona a seção; ao escolher uma seção no menu, o endereço é atualizado com `history.replaceState`.
-
-| Fragmento | Tela | Conteúdo principal |
-| --- | --- | --- |
-| `#Dashboard` | Dashboard | Indicadores, gráficos ilustrativos e atalhos de visitas e alertas |
-| `#Operações` | Operações | Kanban, busca, filtro por técnico e detalhes de visita |
-| `#Clientes` | Clientes | Pesquisa, listagem, cadastro demonstrativo e gaveta de detalhes |
-| `#Equipe` | Equipe | Colaboradores fictícios e painel individual |
-| `#Produtos` | Produtos | Fichas técnicas ilustrativas |
-| `#Relatórios` | Relatórios | Indicadores fictícios e exportações demonstrativas |
-
-Sem um hash reconhecido, a aplicação abre o Dashboard. Esta navegação não possui rotas aninhadas nem sincronização com o evento `hashchange`; os botões de histórico do navegador não equivalem a um roteador completo.
-
-O botão **PWA do técnico** troca o modo de visualização por estado React; não existe uma URL específica para ele. No modo técnico, a agenda abre a visita e as etapas são controladas internamente:
-
-1. Check-in
-2. Cadeia de frio
-3. Estoque e FIFO
-4. Processo e trade
-5. Evidências
-6. Fechamento
-
-O botão **Painel do gestor** retorna à visão administrativa. Não existe proteção de acesso ou separação real de perfis.
-
-## Operações e jornada de campo
-
-O Kanban apresenta as etapas planejado, em rota, em andamento, pendente de análise e concluído. É possível filtrar cartões, arrastá-los entre colunas ou alterar a etapa no modal da visita. O fluxo do técnico atualiza uma visita fictícia específica no estado compartilhado do aplicativo.
-
-Na visita demonstrativa, a temperatura, a inspeção de estoque, as respostas de produção e as três evidências possuem validações de avanço. Temperatura acima do limite definido no protótipo exige justificativa e seleção de foto; ocorrências e necessidades abertas exigem descrição. O seletor de arquivos aceita imagens, mas elas não são armazenadas nem enviadas.
-
-## PWA e funcionamento offline
-
-Em builds de produção, `src/main.tsx` registra `public/sw.js`. O service worker usa uma estratégia de rede primeiro para requisições GET, salvando respostas em cache e tentando servir o conteúdo armazenado quando a rede falha. O manifesto descreve a abertura em modo standalone.
-
-Isso não constitui uma fila de sincronização: não há persistência offline de checklists ou fotos, envio automático para servidor ou garantia de que todos os recursos necessários já estejam em cache. As mensagens de sincronização na interface são demonstrativas.
-
-## Limitações conhecidas
-
-- Números, gráficos, clientes, colaboradores e horários incluem exemplos fixos e não representam dados reais.
-- Filtros e botões de algumas telas são ilustrativos; o cadastro de cliente, por exemplo, não cria um registro persistente.
-- Check-in, localização, horário e conclusão da visita são simulados. Não há captura real de GPS nem auditoria no servidor.
-- A seleção de fotos valida a presença do arquivo na sessão, sem armazenamento ou upload.
-- Os relatórios usam conteúdo fictício; o PDF é uma página de impressão e o CSV contém dados de exemplo, sem aplicar os filtros da tela.
-- Não há endpoints, backend, banco de dados, autenticação, controle de acesso ou testes automatizados configurados.
-
-## Licença
-
-Projeto de uso exclusivo da Sabor e Arte.
+Valide o build antes de publicar. No endereço HTTPS publicado, confira a página, a recusa de sessão ausente e o login com os perfis provisionados.

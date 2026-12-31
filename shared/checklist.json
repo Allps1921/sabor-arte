@@ -1,0 +1,116 @@
+{
+  "1": [
+    [
+      "As superfícies de contato estão limpas antes do uso?",
+      "Observe bancadas, bandejas e utensílios. Procure restos de alimentos, gordura ou sujeira visível."
+    ],
+    [
+      "Os equipamentos estão íntegros e em condições de uso?",
+      "Observe cabos, proteções e superfícies. Registre danos, vazamentos ou falhas identificadas."
+    ],
+    [
+      "Os equipamentos em comodato são utilizados de forma adequada?",
+      "Verifique se o equipamento está sendo usado conforme orientação e sem adaptações ou sobrecarga."
+    ],
+    [
+      "Existem produtos abertos e fora da embalagem original?",
+      "Procure produtos sem proteção, identificação ou acondicionamento adequado."
+    ],
+    [
+      "Existem produtos vencidos ou próximos do vencimento?",
+      "Confira as datas dos produtos e sinalize os que precisam de ação imediata."
+    ]
+  ],
+  "2": [
+    [
+      "A equipe higieniza as mãos antes de manipular alimentos?",
+      "Observe o início da atividade e a retomada após tocar lixo, embalagens externas ou outros materiais sujos."
+    ],
+    [
+      "A área de preparo separa produtos crus dos prontos?",
+      "Observe bancadas, utensílios e recipientes. Verifique se há contato direto ou uso compartilhado sem higienização."
+    ],
+    [
+      "O assamento segue a ficha técnica do produto?",
+      "Compare o tempo e a temperatura registrados no ciclo observado com a ficha adotada pela unidade."
+    ],
+    [
+      "O corte e a disposição nas telas seguem a ficha técnica?",
+      "Compare uma bandeja preparada com o padrão de tamanho, corte e espaçamento do produto."
+    ],
+    [
+      "A loja pratica produção diária no modelo D-1?",
+      "Confirme se a produção do dia anterior é planejada e identificada para atender à demanda."
+    ],
+    [
+      "O processo de produção segue procedimentos higiênicos e sanitários?",
+      "Observe higiene das mãos, utensílios, superfícies, organização e prevenção de contaminação cruzada."
+    ],
+    [
+      "Existem perdas de produto por erro de processo?",
+      "Converse com a equipe e compare os registros de produção, descarte e desvios observados."
+    ],
+    [
+      "Existem perdas por excesso de produção?",
+      "Compare a quantidade produzida com a venda e os descartes do período observado."
+    ]
+  ],
+  "3": [
+    [
+      "A fermentação segue o tempo indicado na ficha técnica?",
+      "Compare os horários de início e fim com a orientação da ficha do produto."
+    ],
+    [
+      "A vitrine protege os produtos prontos para consumo?",
+      "Observe se as barreiras estão íntegras e se os utensílios de serviço estão limpos."
+    ],
+    [
+      "O preço exposto corresponde ao preço cadastrado?",
+      "Compare a etiqueta da vitrine com o valor consultado no sistema da loja."
+    ],
+    [
+      "O produto pronto corresponde ao padrão da ficha técnica?",
+      "Compare a aparência, o acabamento e a integridade do produto com a referência adotada pela loja."
+    ],
+    [
+      "Os produtos estão dentro do padrão técnico e despertam o desejo de compra?",
+      "Avalie aparência, acabamento, volume, exposição e integridade do produto pronto."
+    ]
+  ],
+  "4": [
+    [
+      "O técnico chegou no horário combinado?",
+      "Peça ao responsável da loja para confirmar o horário de chegada."
+    ],
+    [
+      "O técnico permaneceu até o fim do atendimento?",
+      "Peça ao responsável para confirmar se o acompanhamento foi concluído."
+    ],
+    [
+      "O atendimento resolveu o que a loja precisava?",
+      "Peça ao responsável para avaliar o atendimento e indicar o que ficou pendente."
+    ]
+  ],
+  "5": [
+    [
+      "Os produtos armazenados estão protegidos?",
+      "Verifique se os recipientes estão fechados e se há embalagens abertas, rasgadas ou vazando."
+    ],
+    [
+      "Os produtos abertos ou fracionados estão identificados?",
+      "Confira se é possível ler o nome, a data de abertura ou fracionamento e a validade após a abertura."
+    ],
+    [
+      "Os produtos inspecionados estão dentro da validade?",
+      "Confira a data no rótulo de cada lote inspecionado e identifique produtos vencidos."
+    ],
+    [
+      "O lote que vence primeiro é usado primeiro? (PVPS)",
+      "Compare as datas dos lotes do mesmo produto e verifique qual está separado para uso."
+    ],
+    [
+      "Entre lotes com a mesma validade, o que chegou primeiro é usado primeiro? (FIFO)",
+      "Compare as datas de recebimento ou as etiquetas de entrada dos lotes."
+    ]
+  ]
+}
