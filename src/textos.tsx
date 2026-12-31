@@ -10,7 +10,7 @@ const TEXTOS: Record<(typeof DOCUMENTOS)[number], [string, string[]][]> = {
     ["Dados do técnico", [
       "Cadastro: nome e e-mail. A senha é guardada de forma cifrada pelo serviço de autenticação e a gestão não a vê.",
       "Atendimento: agenda, horário de check-in e de envio, respostas, observações, ocorrências e fotos.",
-      "Localização: o aparelho informa latitude, longitude e margem de erro quando você anexa uma foto. Esses dados ficam gravados na própria foto. O app consulta a posição ao abrir a etapa de foto, para liberar a câmera, e não acompanha sua localização em segundo plano.",
+      "Localização: o aparelho informa latitude, longitude e margem de erro quando você anexa uma foto, e esses dados ficam gravados na própria foto. No check-in, o app compara a posição com o CEP da loja e guarda apenas a distância aproximada e, se você estiver longe ou sem localização, o motivo informado. Ele também consulta a posição ao abrir a etapa de foto, para liberar a câmera, e não acompanha sua localização em segundo plano.",
       "Segurança: registros de acesso e de ações. O endereço de rede é guardado apenas em formato codificado.",
     ]],
     ["Dados de terceiros", ["Nome e cargo do responsável pela loja e o relato dele. Não fotografe pessoas, documentos ou informações que não sejam necessários para comprovar o atendimento."]],
@@ -41,6 +41,7 @@ const TEXTOS: Record<(typeof DOCUMENTOS)[number], [string, string[]][]> = {
       "Um cookie de sessão, necessário para manter o acesso. Vale por até 8 horas e expira após 30 minutos sem uso.",
       "A aparência escolhida (claro, escuro ou do sistema) e a marcação de que a apresentação inicial já foi vista.",
       "Os arquivos da própria interface, para o app abrir mais rápido.",
+      "Uma marca de que o pedido de permissões já foi exibido neste aparelho.",
       "Se a gestão autorizar os avisos do navegador, essa permissão fica registrada no aparelho.",
     ]],
     ["O que não usamos", ["Não há cookies de publicidade nem de rastreamento. Visitas, respostas e fotos não são guardadas no armazenamento permanente do navegador."]],

@@ -10,6 +10,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { createApp } from '../server/app.mjs';
 import { avisosDe } from '../src/avisos.ts';
+import { proximity } from '../src/local.ts';
 const db = new PGlite();
 const server = createServer();
 server.listen(0, '127.0.0.1');
@@ -52,6 +53,13 @@ try {
   page.setDefaultTimeout(15000);
   await page.emulateMedia({ colorScheme: 'dark' });
   page.on('pageerror', (error) => errors.push(error.message));
+  // Primeira entrada de cada pessoa no aparelho: o app pede as permissões.
+  let asked = 0;
+  const skipPermissions = (target) => target.addLocatorHandler(target.getByRole('dialog', { name: 'Permissões do app' }), async () => {
+    asked += 1;
+    await target.getByRole('button', { name: 'Agora não' }).click();
+  });
+  await skipPermissions(page);
   const login = async (email) => {
     await page.goto(origin);
     await page.getByRole('textbox', { name: 'E-mail' }).fill(email);
@@ -194,12 +202,16 @@ try {
   // Painel aberto em outro aparelho: deve se atualizar sozinho e avisar da abertura.
   const panel = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   panel.on('pageerror', (error) => errors.push(error.message));
+  await skipPermissions(panel);
   await panel.goto(origin);
   await panel.getByRole('textbox', { name: 'E-mail' }).fill(manager[1]);
   await panel.getByLabel('Senha').fill('fixture');
   await panel.getByRole('button', { name: 'Entrar', exact: true }).click();
   await panel.getByRole('button', { name: /^Notificações/ }).waitFor();
+  // Sem localização, o check-in pede o motivo antes de iniciar.
   await page.getByRole('button', { name: /iniciar visita e registrar check-in/i }).click();
+  await page.getByLabel('Por que está iniciando assim?').fill('GPS desligado no teste');
+  await page.getByRole('button', { name: 'Iniciar mesmo assim e avisar a gestão' }).click();
   await page.getByRole('button', { name: 'Registrando check-in…' }).waitFor();
   await page.waitForTimeout(700);
   assert.equal(await page.locator('.selo').count(), 0);
@@ -207,9 +219,11 @@ try {
   releaseCheckin();
   await page.getByText(/Check-in registrado pelo servidor/).waitFor();
   await page.unroute('**/api/operacao');
-  await panel.getByText(/Atendimento iniciado: Padaria de Teste\. .+ fez o check-in\./).waitFor({ timeout: 30000 });
+  await panel.getByText('2 novidades no quadro. Check-in fora da loja: Padaria de Teste.').waitFor({ timeout: 30000 });
   await panel.getByRole('button', { name: /^Notificações \([1-9]/ }).click();
   await panel.getByRole('dialog', { name: 'Notificações' }).getByText('Atendimento iniciado: Padaria de Teste').waitFor();
+  await panel.getByRole('dialog', { name: 'Notificações' }).getByText('Check-in fora da loja: Padaria de Teste').waitFor();
+  assert(asked >= 1);
   // A consulta automática não renova a sessão parada.
   const [seen] = (await db.query('select max(last_seen_at) as at from sabor_arte.sessoes where pessoa_id = $1', [manager[0]])).rows;
   await panel.evaluate(() => fetch('/api/operacao', { headers: { 'X-Sabor-Fundo': '1' } }));
@@ -221,6 +235,12 @@ try {
   assert.deepEqual(titles(late, '2026-12-31T09:14:00-03:00'), []);
   assert.deepEqual(titles(late, '2026-12-31T09:16:00-03:00'), ['Atraso: Loja']);
   assert.deepEqual(titles({ ...late, status: 'progress', checkedIn: true }, '2026-12-31T12:00:00-03:00'), []);
+  // Distância no check-in: até 500 m do CEP é "perto".
+  const point = '-22.9056, -47.0608';
+  const at = (lat, accuracy = 20) => proximity({ lat, lng: -47.0608, accuracy }, point).status;
+  assert.deepEqual([at(-22.9058), at(-22.9156), at(-22.9156, 900)], ['perto', 'longe', 'imprecisa']);
+  assert.equal(proximity(null, point).status, 'sem-localizacao');
+  assert.equal(proximity(null, '').status, 'sem-ponto');
   // Validade: avisa com 7 dias ou menos entre o preenchimento e o vencimento.
   const filled = { ...late, status: 'analysis', checkedIn: true, modules: [{ id: 2, savedAt: '2026-12-31T13:00:00Z' }] };
   const expiring = (expiry) => titles({ ...filled, report: { lot: 'L1', expiry, sentAt: '2026-12-31T14:00:00Z' } }, '2026-12-31T12:00:00-03:00')
@@ -401,7 +421,7 @@ try {
   await page.locator('.audit-photos img').nth(2).waitFor();
   assert.deepEqual(errors, []);
   // Nenhum dado da operação fica no navegador: só a marca de apresentação vista.
-  assert.deepEqual(await page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('sabor-e-arte.'))),
+  assert.deepEqual(await page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('sabor-e-arte.') && !key.startsWith('sabor-e-arte.permissoes.'))),
     [[`sabor-e-arte.apresentacao.${technician[0]}`, '1']]);
   console.log('Chromium: gestor agenda; técnico faz check-in, retoma e envia seis atividades e fotos com repetição idempotente; gestor aprova.');
 } finally {
