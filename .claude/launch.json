@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "sabor-arte",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["--env-file-if-exists=.env.local", "server/index.mjs"],
+      "port": 3080
+    }
+  ]
+}
