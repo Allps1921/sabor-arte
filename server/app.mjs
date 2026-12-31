@@ -524,15 +524,18 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
       if (person.role !== "manager") fail(403, "Somente a gestão pode consultar CEP.");
     });
     if (!/^\d{8}$/.test(req.params.cep)) fail(400, "CEP inválido.");
-    let geo = "";
+    let geo = "", address = "";
     try {
       const reply = await cepFetch(`https://cep.awesomeapi.com.br/json/${req.params.cep}`, { signal: AbortSignal.timeout(5000) });
-      const { lat, lng } = reply.ok ? await reply.json() : {};
+      const found = reply.ok ? await reply.json() : {};
+      const { lat, lng } = found;
+      const city = [found.city, found.state].filter((part) => typeof part === "string" && part).join(" - ");
+      address = [found.address, found.district, city].filter((part) => typeof part === "string" && part).join(", ").slice(0, 250);
       if (Number.isFinite(Number(lat || NaN)) && Number.isFinite(Number(lng || NaN))) geo = `${Number(lat)}, ${Number(lng)}`;
     } catch (error) {
       console.error("Falha ao consultar CEP", { name: error.name });
     }
-    res.json({ geo });
+    res.json({ geo, address });
   });
 
   app.post("/api/convites", smallBody, async (req, res) => {

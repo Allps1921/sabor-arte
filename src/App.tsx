@@ -1,7 +1,9 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
+import { useCallback, createContext, useContext, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { ApiError, InviteForm, ManageTechnician, RenewLink, SetPassword, SignIn, demo, request, useOperation, type Operation } from "./operacao";
 import { Apresentacao, Cortina, Selo, apresentacaoVista, useQuadros, type Quadro } from "./quadros";
 import { currentPosition, formatCep, formatCnpj, stampPlace, useLocationGate } from "./local";
+import { useArrasteParaFechar } from "./arraste";
+import { DOCUMENTOS, Documento } from "./textos";
 import { Foto, FotosContext, criarFotos } from "./fotos";
 import { refazer } from "./reenvio";
 import { ThemeChoice, ThemeToggle } from "./tema";
@@ -742,6 +744,7 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
   const [activeVisitId, setActiveVisitId] = useState<number | null>(null);
   // Visita cujo envio o servidor acabou de confirmar, para mostrar o recibo nas rotas.
   const [sentVisitId, setSentVisitId] = useState<number | null>(null);
+  const [techSection, setTechSection] = useState<TechSection>("rotas");
   const [active, setActive] = useState(() => {
     const page = window.location.hash.replace("#", "");
     return ["Dashboard", "Operações", "Clientes", "Equipe", "Produtos", "Relatórios"].includes(page)
@@ -813,6 +816,7 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
   }
   const [alertOnly, setAlertOnly] = useState(false);
   const [menu, setMenu] = useState(false);
+  const closeMenu = useCallback(() => setMenu(false), []);
   const [toast, setToast] = useState("");
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notify = (s: string) => {
@@ -863,6 +867,8 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
       <TechnicianApp
         personId={operation?.person.id ?? "demonstracao"}
         sentVisitId={sentVisitId}
+        section={techSection}
+        setSection={setTechSection}
         key={activeVisit?.id ?? "routes"}
         visits={visits}
         people={people}
@@ -908,7 +914,7 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
     <ClientContext.Provider value={clientRecords}>
     {operationStatus}
     <div className="app" inert={!!pending || !!retry}>
-      <Sidebar active={active} onChange={(page) => { setKanbanTarget(null); setActive(page); }} open={menu} close={() => setMenu(false)} manager={manager}
+      <Sidebar active={active} onChange={(page) => { setKanbanTarget(null); setActive(page); }} open={menu} close={closeMenu} manager={manager}
         remote={!!operation} lastSync={lastSync} onSettings={(section) => {
         setMenu(false);
         setSettingsSection(section);
@@ -1055,9 +1061,7 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
             <button className="primary" type="submit">Salvar perfil</button>
           </div>
         </form> : (
-          <section className="manager-settings">
-            <p>Em construção. O documento será disponibilizado após revisão e aprovação pela Sabor e Arte.</p>
-          </section>
+          <Documento nome={settingsSection} />
         )}
       </Modal>}
       {notificationsOpen && <Modal title="Notificações" close={() => setNotificationsOpen(false)}>
@@ -1178,6 +1182,8 @@ function Sidebar({
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
   }, [open, close]);
+  const panel = useRef<HTMLElement>(null);
+  useArrasteParaFechar(panel, open, close);
   const settingsAnchor = useRef<HTMLDivElement>(null);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -1206,7 +1212,7 @@ function Sidebar({
     ["Relatórios", "report"],
   ];
   return (
-    <aside id="manager-sidebar" className={`sidebar ${open ? "open" : ""}`} aria-label="Menu do gestor">
+    <aside ref={panel} id="manager-sidebar" className={`sidebar ${open ? "open" : ""}`} aria-label="Menu do gestor">
       <button type="button" className="side-close" onClick={close} aria-label="Fechar menu">
         <Icon name="close" />
       </button>
@@ -1719,6 +1725,33 @@ function ClientModal({ client, existing, close, save }: {
   const pending = useRef<{ id: number; code: string } | null>(null);
   const savedId = pending.current && existing.some((client) => client.id === pending.current?.id) ? pending.current.id : null;
   useEffect(() => { if (savedId !== null) close(); }, [savedId]);
+  // Uma consulta por CEP digitado; o envio do formulário reaproveita a que já está em andamento.
+  const search = useRef<{ cep: string; result: Promise<{ geo: string; address: string }> } | null>(null);
+  const addressField = useRef<HTMLInputElement>(null);
+  const filled = useRef("");
+  const [cepStatus, setCepStatus] = useState("");
+  const locate = (cep: string) => {
+    if (search.current?.cep !== cep) {
+      search.current = { cep, result: fetch(`/api/cep/${cep.replace("-", "")}`).then((reply) => reply.ok ? reply.json() : null)
+        .catch(() => null).then((body) => ({ geo: String(body?.geo ?? ""), address: String(body?.address ?? "") })) };
+    }
+    return search.current.result;
+  };
+  const lookup = async (cep: string) => {
+    if (cep.length !== 9) { setCepStatus(""); return; }
+    setCepStatus("Buscando CEP…");
+    const found = await locate(cep);
+    if (search.current?.cep !== cep) return;
+    const field = addressField.current;
+    // Não apaga o que foi digitado à mão: só preenche campo vazio ou preenchido pela busca.
+    if (field && found.address && (!field.value.trim() || field.value === filled.current)) {
+      field.value = filled.current = found.address;
+    }
+    if (!found.geo && !found.address) search.current = null;
+    setCepStatus(found.address
+      ? `Localizado: ${found.address}. Confira o endereço e acrescente o número.${found.geo ? "" : " Sem ponto no mapa para este CEP."}`
+      : found.geo ? "CEP localizado." : "Não foi possível localizar este CEP. Confira os números ou preencha o endereço.");
+  };
   return (
     <Modal title={client ? "Editar cliente" : "Cadastrar novo cliente"} close={() => { if (!busy) close(); }}>
       <form onSubmit={async (event) => {
@@ -1735,8 +1768,7 @@ function ClientModal({ client, existing, close, save }: {
         if (!client) pending.current ??= { id: localId(), code: `CLI-${String(localId()).slice(-6)}` };
         const identity = client ?? pending.current!;
         // Sem o ponto do CEP o cadastro é salvo; só a distância das fotos fica indisponível.
-        const geo = !cep ? "" : client?.geo && client.cep === cep ? client.geo : await fetch(`/api/cep/${cep.replace("-", "")}`).then((reply) => reply.ok ? reply.json() : null)
-          .then((body) => typeof body?.geo === "string" ? body.geo : "").catch(() => "");
+        const geo = !cep ? "" : client?.geo && client.cep === cep ? client.geo : (await locate(cep)).geo;
         await save({ id: identity.id, code: identity.code, name, cnpj, address, cep, status: contract, contract, freezers: client?.freezers ?? 0, geo, loss: client?.loss ?? [] },
           geo ? client ? "Cliente atualizado" : "Cliente cadastrado" : "Cliente salvo sem o ponto do CEP. As fotos ficam sem conferência de distância.");
         setBusy(false);
@@ -1772,14 +1804,15 @@ function ClientModal({ client, existing, close, save }: {
             {client && <option>Inativo</option>}
           </select>
         </label>
-        <label className="full">
-          Endereço
-          <input name="address" defaultValue={client?.address} placeholder="Rua, número, bairro, cidade" required maxLength={300} />
-        </label>
         <label>
           CEP
           <input name="cep" defaultValue={client?.cep} placeholder="00000-000" required={!client || !!client.cep} inputMode="numeric" autoComplete="off" pattern="\d{5}-\d{3}"
-            onInput={(event) => { event.currentTarget.value = formatCep(event.currentTarget.value); }} />
+            onInput={(event) => { event.currentTarget.value = formatCep(event.currentTarget.value); void lookup(event.currentTarget.value); }} />
+        </label>
+        <p className="full activity-period-help" role="status">{cepStatus}</p>
+        <label className="full">
+          Endereço
+          <input ref={addressField} name="address" defaultValue={client?.address} placeholder="Rua, número, bairro, cidade" required maxLength={300} />
         </label>
         {client && <p className="full activity-period-help">Visitas já agendadas mantêm o nome e o endereço do dia em que foram criadas.</p>}
       </div>
@@ -3078,6 +3111,61 @@ function RouteCalendar({ visits, people, remote, sentVisit, initialTechnician, o
   );
 }
 
+type TechSection = "rotas" | "historico";
+
+/** Menu do técnico. Fecha no X, ao tocar fora, ao arrastar para a esquerda ou com Esc. */
+function TechMenu({ section, exitLabel, close, onSection, onIntroduction, onDocument, onExit }: {
+  section: TechSection;
+  exitLabel: string;
+  close: () => void;
+  onSection: (section: TechSection) => void;
+  onIntroduction: () => void;
+  onDocument: (name: string) => void;
+  onExit: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const node = dialog.current;
+    node?.showModal();
+    return () => node?.close();
+  }, []);
+  useArrasteParaFechar(panel, true, close);
+  const choose = (action: () => void) => () => { close(); action(); };
+  return <dialog ref={dialog} className="tech-menu" aria-label="Menu do técnico" onCancel={(event) => { event.preventDefault(); close(); }}
+    onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
+    <nav ref={panel}>
+      <button type="button" className="tech-menu-close" onClick={close} aria-label="Fechar menu"><Icon name="close" /></button>
+      {([["rotas", "Rotas"], ["historico", "Histórico"]] as const).map(([value, label]) =>
+        <button type="button" key={value} aria-current={section === value ? "page" : undefined} onClick={choose(() => onSection(value))}>{label}</button>)}
+      <button type="button" onClick={choose(onIntroduction)}>Como funciona o atendimento</button>
+      {DOCUMENTOS.map((name) => <button type="button" key={name} onClick={choose(() => onDocument(name))}>{name}</button>)}
+      <button type="button" onClick={choose(onExit)}>{exitLabel}</button>
+    </nav>
+  </dialog>;
+}
+
+/** Visitas já enviadas pelo técnico, da mais recente para a mais antiga. */
+function TechHistory({ visits, onOpenVisit }: { visits: Visit[]; onOpenVisit: (visit: Visit) => void }) {
+  const sent = visits.filter((visit) => !visit.occurrence && visit.report)
+    .sort((a, b) => b.report!.sentAt.localeCompare(a.report!.sentAt));
+  return <section className="route-calendar" aria-label="Histórico de visitas">
+    <div className="tech-welcome">
+      <h1>Histórico</h1>
+      <p>{sent.length ? `${sent.length} ${sent.length === 1 ? "visita enviada" : "visitas enviadas"}.` : "Nenhuma visita enviada ainda."}</p>
+    </div>
+    {sent.map((visit) => <article className="card route-calendar-visit" key={visit.id} data-status={visit.status}>
+      <div className="route-visit-top">
+        <time dateTime={visit.report!.sentAt}>{new Date(visit.report!.sentAt).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}</time>
+        <small>{statusTitle(visit.status)}</small>
+      </div>
+      <h3>{visit.client}</h3>
+      <p>{visit.kind} · agendada para {visit.date}</p>
+      <button type="button" className="secondary" onClick={() => { window.scrollTo(0, 0); onOpenVisit(visit); }}>Consultar visita enviada</button>
+    </article>)}
+  </section>;
+}
+
 type Submission = {
   kind: "checkin" | "module" | "final" | "addendum";
   status: "sending" | "failed";
@@ -3094,6 +3182,8 @@ const SAVED_SCENE: Quadro[] = [
 function TechnicianApp({
   personId,
   sentVisitId,
+  section,
+  setSection,
   visits,
   people,
   visit,
@@ -3109,6 +3199,8 @@ function TechnicianApp({
   checklistConfig,
 }: {
   personId: string;
+  section: TechSection;
+  setSection: (section: TechSection) => void;
   sentVisitId: number | null;
   visits: Visit[];
   people: typeof staff;
@@ -3151,6 +3243,9 @@ function TechnicianApp({
   // Estado de envio: só sai de "enviando" quando o registro devolvido pelo servidor
   // mostra a gravação. Em falha, as respostas continuam na tela para nova tentativa.
   const [submission, setSubmission] = useState<Submission | null>(null);
+  const [techMenu, setTechMenu] = useState(false);
+  const closeTechMenu = useCallback(() => setTechMenu(false), []);
+  const [legal, setLegal] = useState("");
   const [confirmed, setConfirmed] = useState("");
   const [justCheckedIn, setJustCheckedIn] = useState(false);
   // Uma visita em andamento tem prioridade: a apresentação espera a próxima entrada.
@@ -3370,17 +3465,25 @@ function TechnicianApp({
     return (
       <div className="tech-app">
         <header>
+          <button type="button" className="tech-menu-button" onClick={() => setTechMenu(true)} aria-label="Abrir menu" aria-haspopup="dialog">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          </button>
           <img src={logo} alt="Sabor e Arte" />
           <ThemeToggle className="tech-theme" />
           {onRefresh && <button type="button" className="tech-refresh" onClick={onRefresh} aria-label="Atualizar" title="Atualizar">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6" /></svg>
           </button>}
-          <button type="button" onClick={onExit}>{exitLabel}</button>
         </header>
         <main className="tech-home">
-          <RouteCalendar visits={visits} people={people} remote={remote} sentVisit={visits.find((record) => record.id === sentVisitId)}
-            onOpenVisit={openVisit} onIntroduction={() => setIntroduction(true)} />
+          {section === "historico"
+            ? <TechHistory visits={remote ? visits : visits.filter((record) => record.tech === people[0]?.name)} onOpenVisit={openVisit} />
+            : <RouteCalendar visits={visits} people={people} remote={remote} sentVisit={visits.find((record) => record.id === sentVisitId)}
+              onOpenVisit={openVisit} onIntroduction={() => setIntroduction(true)} />}
         </main>
+        {techMenu && <TechMenu section={section} exitLabel={exitLabel} onExit={onExit} close={closeTechMenu}
+          onSection={(value) => { setSection(value); window.scrollTo(0, 0); }}
+          onIntroduction={() => setIntroduction(true)} onDocument={setLegal} />}
+        {legal && <Modal title={legal} close={() => setLegal("")}><Documento nome={legal} /></Modal>}
         {introduction && <Apresentacao pessoa={personId} fechar={() => setIntroduction(false)} />}
         {toast && (
           <div className="toast" role="status">

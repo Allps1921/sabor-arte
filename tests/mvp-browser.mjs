@@ -35,7 +35,7 @@ try {
       return { query: db.query.bind(db), release };
     } },
     origin, secure: false, authUrl: 'https://auth.example.test', authKey: 'fixture', auditSecret: randomUUID(), adminKey: 'sb_secret_fixture',
-    cepFetch: async () => Response.json({ lat: '-22.9056', lng: '-47.0608' }),
+    cepFetch: async () => Response.json({ lat: '-22.9056', lng: '-47.0608', address: 'Rua Um', district: 'Centro', city: 'Campinas', state: 'SP' }),
     authFetch: async (url, init) => {
       if (url.pathname.startsWith('/auth/v1/admin/')) return Response.json({ id: randomUUID() });
       const { email } = JSON.parse(init.body);
@@ -56,7 +56,7 @@ try {
     await page.getByRole('textbox', { name: 'E-mail' }).fill(email);
     await page.getByLabel('Senha').fill('fixture');
     await page.getByRole('button', { name: 'Entrar', exact: true }).click();
-    await page.getByRole('button', { name: 'Sair', exact: true }).waitFor();
+    await page.getByRole('button', { name: /^(Sair|Abrir menu)$/ }).first().waitFor();
   };
   await login(manager[1]);
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
@@ -110,6 +110,8 @@ try {
   assert.equal(await page.locator('input[name="cnpj"]').inputValue(), '00.000.000/0001-00');
   await page.locator('input[name="cep"]').pressSequentially('13010000');
   assert.equal(await page.locator('input[name="cep"]').inputValue(), '13010-000');
+  await page.getByText(/^Localizado: Rua Um, Centro, Campinas - SP/).waitFor();
+  assert.equal(await page.locator('input[name="address"]').inputValue(), 'Rua Um, Centro, Campinas - SP');
   assert.equal(await page.locator('input[name="latitude"], input[name="longitude"]').count(), 0);
   await page.locator('input[name="address"]').fill('Rua Um, Campinas');
   await page.locator('form').getByRole('button', { name: /salvar|cadastrar/i }).click();
@@ -159,6 +161,20 @@ try {
   await introduction.waitFor();
   await introduction.getByRole('button', { name: 'Pular', exact: true }).click();
   await introduction.waitFor({ state: 'detached' });
+  // Menu do técnico: fecha ao tocar fora e leva ao histórico e aos documentos.
+  const menu = page.getByRole('dialog', { name: 'Menu do técnico' });
+  await page.getByRole('button', { name: 'Abrir menu' }).click();
+  await page.mouse.click(380, 400);
+  await menu.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Abrir menu' }).click();
+  await menu.getByRole('button', { name: 'Política de privacidade' }).click();
+  await page.getByText('Quem trata os dados').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Abrir menu' }).click();
+  await menu.getByRole('button', { name: 'Histórico' }).click();
+  await page.getByText('Nenhuma visita enviada ainda.').waitFor();
+  await page.getByRole('button', { name: 'Abrir menu' }).click();
+  await menu.getByRole('button', { name: 'Rotas' }).click();
   await page.getByRole('button', { name: 'Como funciona o atendimento' }).click();
   await page.getByRole('button', { name: 'Próximo', exact: true }).click();
   await page.getByRole('button', { name: 'Próximo', exact: true }).click();
@@ -303,7 +319,12 @@ try {
   assert.equal((await db.query(`select data->>'guidance' as guidance from sabor_arte.visitas where ${routine}`)).rows[0].guidance, 'Olhar o forno');
   const visits = await db.query("select data->>'status' as status, jsonb_array_length(data->'modules') as modules from sabor_arte.visitas where data->>'kind' <> 'Ocorrência'");
   assert.deepEqual(visits.rows, [{ status:'analysis',modules:6 }]);
-  await page.getByRole('button', { name: 'Sair', exact: true }).click();
+  // A visita enviada aparece no histórico do técnico, e a saída fica no menu.
+  await page.getByRole('button', { name: 'Abrir menu' }).click();
+  await page.getByRole('dialog', { name: 'Menu do técnico' }).getByRole('button', { name: 'Histórico' }).click();
+  await page.getByRole('button', { name: 'Consultar visita enviada' }).waitFor();
+  await page.getByRole('button', { name: 'Abrir menu' }).click();
+  await page.getByRole('dialog', { name: 'Menu do técnico' }).getByRole('button', { name: 'Sair', exact: true }).click();
   await page.setViewportSize({ width: 1440, height: 900 });
   await login(manager[1]);
   await page.getByRole('button', { name: 'Operações', exact: true }).click();
