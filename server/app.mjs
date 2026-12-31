@@ -4,7 +4,8 @@ import express from "express";
 import pg from "pg";
 import defaultChecklist from "../shared/checklist.json" with { type: "json" };
 import { acceptInvite, authAdmin, createInvite, renewInvite, updateTechnician } from "./convites.mjs";
-import { validarChecklist, validarVisita } from "./regras.mjs";
+import { fotosDe, fotoReferencia, restaurarFotos } from "./fotos.mjs";
+import { pesquisaVencida, validarChecklist, validarVisita } from "./regras.mjs";
 
 const schema = "sabor_arte";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -62,13 +63,13 @@ export function securityHeaders(secure = true) {
       "X-Frame-Options": "DENY",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
-      "Permissions-Policy": "camera=(self), geolocation=(), microphone=()",
+      "Permissions-Policy": "camera=(self), geolocation=(self), microphone=()",
       "Cross-Origin-Opener-Policy": "same-origin",
       ...(secure ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
   };
 }
 
-export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret, authFetch = globalThis.fetch, secure = true, now = () => new Date(), clientAddress = (req) => req.socket.remoteAddress, refusalBudget = { minute: 0, count: 0 } }) {
+export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret, authFetch = globalThis.fetch, cepFetch = fetch, secure = true, now = () => new Date(), clientAddress = (req) => req.socket.remoteAddress, refusalBudget = { minute: 0, count: 0 }, lightVisits = new Map() }) {
   if (parseUrl(origin, "APP_ORIGIN inválida").origin !== origin || (secure && !origin.startsWith("https://"))) throw new Error("APP_ORIGIN inválida");
   const authOrigin = parseUrl(authUrl, "Configuração de autenticação inválida");
   if (authOrigin.protocol !== "https:" || !authKey || typeof auditSecret !== "string" || auditSecret.length < 32) {
@@ -142,8 +143,38 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
     return result.rows[0];
   }
 
-  async function snapshot(conn, person) {
-    const visits = await conn.query(`SELECT data, revision FROM ${schema}.visitas
+  // O cliente atual pede referências no lugar das fotos e busca as imagens por visita.
+  // Sem o cabeçalho, uma tela antiga ainda aberta continua recebendo o formato completo.
+  const lightPhotos = (req) => req.get("x-sabor-fotos") === "referencia";
+
+  // Trocar as fotos por referência custa a leitura delas no banco. O resultado fica em memória
+  // por versão da linha (revisão e transação), então só as visitas alteradas são relidas.
+  async function visitsWithReferences(conn, person) {
+    const { rows } = await conn.query(`SELECT id, revision || ':' || xmin AS version FROM ${schema}.visitas
+      WHERE $1 = 'manager' OR data->>'tech' = $2 ORDER BY id`, [person.role, person.name]);
+    const found = new Map();
+    const missing = [];
+    for (const { id, version } of rows) {
+      const cached = lightVisits.get(String(id));
+      if (cached?.version === version) found.set(String(id), cached);
+      else missing.push(id);
+    }
+    if (lightVisits.size > 5000) lightVisits.clear();
+    for (let start = 0; start < missing.length; start += 100) {
+      const fresh = await conn.query(`SELECT id, revision, revision || ':' || xmin AS version, ${fotoReferencia}
+        FROM ${schema}.visitas WHERE id = ANY($1::bigint[])`, [missing.slice(start, start + 100)]);
+      for (const row of fresh.rows) {
+        lightVisits.set(String(row.id), row);
+        found.set(String(row.id), row);
+      }
+    }
+    return { rows: rows.map(({ id }) => found.get(String(id)))
+      .filter((row) => row && (person.role === "manager" || row.data.tech === person.name))
+      .map(({ data, revision }) => ({ data, revision })) };
+  }
+
+  async function snapshot(conn, person, light) {
+    const visits = light ? await visitsWithReferences(conn, person) : await conn.query(`SELECT data, revision FROM ${schema}.visitas
       WHERE $1 = 'manager' OR data->>'tech' = $2 ORDER BY id`, [person.role, person.name]);
     const checklist = await conn.query(`SELECT data, revision FROM ${schema}.checklist WHERE id`);
     const people = person.role === "manager"
@@ -152,6 +183,13 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
     const catalog = person.role === "manager"
       ? (await conn.query(`SELECT tipo, data, revision FROM ${schema}.catalogo`)).rows
       : [];
+    // O técnico recebe das lojas das próprias visitas apenas o ponto do CEP, para conferir as fotos.
+    if (person.role === "tech") {
+      const codes = new Set(visits.rows.map((row) => row.data.code));
+      const clients = await conn.query(`SELECT data, revision FROM ${schema}.catalogo WHERE tipo = 'clientes'`);
+      catalog.push(...clients.rows.map(({ data, revision }) => ({ tipo: "clientes", revision,
+        data: data.filter((item) => codes.has(item.code)).map(({ code, geo }) => ({ code, geo })) })));
+    }
     return { person, people, visits: visits.rows.map((row) => {
       const data = { ...row.data };
       if (data.checkedIn && !data.checklistSnapshot) data.checklistSnapshot = defaultChecklist;
@@ -195,12 +233,16 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
     if (email.includes("\0") || password.includes("\0")) fail(400, "Informe e-mail e senha válidos.");
     const identity = hashIdentity(email);
     const source = hashIdentity(clientAddress(req) ?? "unknown");
+    // A tentativa é registrada antes da senha ser conferida, para valer também em paralelo.
+    // O acesso correto registra a compensação, então só as falhas consomem o limite.
+    const accepted = (target) => hashIdentity("aceito:" + target);
     const allowed = await transaction(async (conn) => {
       await lock(conn, "login-source:" + source);
       await lock(conn, "login-email:" + identity);
       for (const [target, max] of [[identity, 5], [source, 30]]) {
-        const count = await conn.query(`SELECT count(*) FROM ${schema}.auditoria
-          WHERE evento = 'login_tentativa' AND alvo = $1 AND created_at > now() - interval '15 minutes'`, [target]);
+        const count = await conn.query(`SELECT count(*) FILTER (WHERE alvo = $1) - count(*) FILTER (WHERE alvo = $2) AS count
+          FROM ${schema}.auditoria WHERE evento = 'login_tentativa' AND alvo IN ($1, $2)
+            AND created_at > now() - interval '15 minutes'`, [target, accepted(target)]);
         if (Number(count.rows[0].count) >= max) return false;
       }
       await audit(conn, "login_tentativa", null, identity);
@@ -247,6 +289,7 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
       if (previous) await conn.query(`DELETE FROM ${schema}.sessoes WHERE token_hash = $1`, [previous]);
       await conn.query(`INSERT INTO ${schema}.sessoes (token_hash, pessoa_id, expires_at, last_seen_at)
         VALUES ($1, $2, now() + interval '8 hours', now())`, [digest(nonce), rows[0].id]);
+      for (const target of [identity, source]) await audit(conn, "login_tentativa", null, accepted(target));
       await audit(conn, "login_sucesso", rows[0].id);
       return rows[0];
     });
@@ -266,7 +309,20 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
 
   app.get("/api/operacao", watchSession, async (req, res) => {
     if (!token(req)) fail(401, "Entre novamente para continuar.");
-    res.json(await transaction(async (conn) => snapshot(conn, await session(conn, req))));
+    res.json(await transaction(async (conn) => snapshot(conn, await session(conn, req), lightPhotos(req))));
+  });
+
+  app.get("/api/fotos/:id", watchSession, async (req, res) => {
+    if (!token(req)) fail(401, "Entre novamente para continuar.");
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) fail(400, "Visita inválida.");
+    res.json(await transaction(async (conn) => {
+      const person = await session(conn, req);
+      const { rows } = await conn.query(`SELECT data FROM ${schema}.visitas
+        WHERE id = $1 AND ($2 = 'manager' OR data->>'tech' = $3)`, [id, person.role, person.name]);
+      if (!rows[0]) fail(404, "Visita não encontrada.");
+      return { fotos: Object.fromEntries(fotosDe(rows[0].data)) };
+    }));
   });
 
   async function save(conn, table, id, expected, data, key = "id") {
@@ -286,6 +342,7 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
     if (!Array.isArray(records) || records.length > 2000) fail(400, "Cadastro inválido.");
     const text = (value, size = 300) => typeof value === "string" && value.trim() && value.length <= size;
     const unique = new Set();
+    const before = new Map(kind === "clientes" ? previous.map((record) => [record.id, record]) : []);
     const result = records.map((record) => {
       if (kind === "produtos") {
         if (!Array.isArray(record) || record.length !== 3 || !text(record[0], 160)
@@ -298,11 +355,16 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
       if (!record || !Number.isSafeInteger(record.id) || record.id < 1
         || !text(record.name, 160) || !text(record.code, 80) || !text(record.cnpj, 40)
         || !text(record.address) || !["Ativo", "Inativo", "Em negociação"].includes(record.contract)
-        || typeof record.geo !== "string" || record.geo.length > 100) fail(400, "Cliente inválido.");
+        || typeof record.geo !== "string" || record.geo.length > 100
+        || (record.cep !== undefined && !/^(\d{5}-\d{3})?$/.test(record.cep))) fail(400, "Cliente inválido.");
       if (unique.has(record.id)) fail(409, "Cliente duplicado.");
       unique.add(record.id);
-      const { id, name, code, cnpj, address, contract, geo } = record;
-      return { id, name, code, cnpj, address, contract, status: contract, geo, freezers: 0, loss: [] };
+      const { id, name, code, cnpj, address, contract, geo, cep = "" } = record;
+      const old = before.get(id);
+      // As visitas apontam para o código. CNPJ antigo fora do formato é preservado até ser corrigido.
+      if (old && old.code !== code) fail(409, "O código do cliente não pode mudar.");
+      if (old?.cnpj !== cnpj && !/^[0-9A-Z]{12}\d{2}$/.test(cnpj.toUpperCase().replace(/[.\/\-\s]/g, ""))) fail(400, "Informe um CNPJ com 14 posições.");
+      return { id, name, code, cnpj, address, contract, status: contract, geo, cep, freezers: 0, loss: [] };
     });
     if (previous.some((record) => !unique.has(kind === "produtos" ? record[0].trim().toLowerCase() : record.id))) {
       fail(409, "O histórico precisa ser preservado.");
@@ -328,7 +390,7 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
       const { rows } = await conn.query(`SELECT request_hash FROM ${schema}.idempotencia WHERE pessoa_id = $1 AND chave = $2`, [person.id, key]);
       if (rows[0]) {
         if (rows[0].request_hash !== hash) fail(409, "Chave de alteração já utilizada.");
-        return snapshot(conn, person);
+        return snapshot(conn, person, lightPhotos(req));
       }
       if (checklist && person.role !== "manager") fail(403, "Somente a gestão pode editar o checklist.");
       if (catalog && (person.role !== "manager" || !["clientes", "produtos"].includes(catalog.kind))) {
@@ -345,6 +407,13 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
         await lock(conn, "visit:" + id);
         const { rows } = await conn.query(`SELECT data FROM ${schema}.visitas WHERE id = $1`, [id]);
         if (rows[0]) before.set(id, rows[0].data);
+      }
+      for (const entry of visits) {
+        const stored = before.get(entry.data.id);
+        if (stored) entry.data = restaurarFotos(entry.data, fotosDe(stored));
+        // A identidade do técnico vem da sessão. O nome enviado pode ser anterior a uma correção do cadastro.
+        if (person.role === "tech" && (!stored || stored.tech === person.name)) entry.data = { ...entry.data, tech: person.name };
+        batch.set(entry.data.id, entry.data);
       }
       const corrections = new Map();
       for (const [id, data] of batch) {
@@ -376,15 +445,18 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
             if (prior.survey) input.survey = prior.survey;
             else delete input.survey;
           }
+          const activeTechnician = async (name) => (await conn.query(
+            `SELECT 1 FROM ${schema}.pessoas WHERE name = $1 AND active AND role = 'tech'`, [name])).rows.length > 0;
+          const reassigned = person.role === "manager" && previous && input.tech !== previous.tech;
           const data = validarVisita(input, previous ? prior : null, person, {
             checklist: checklistForVisit,
             linkedVisit: before.get(linkedId),
             approvedCorrection: corrections.get(id) ?? (entry.data.correction?.usedAt ? corrections.get(linkedId) : undefined),
+            technicianInactive: Boolean(reassigned) && !(await activeTechnician(previous.tech)),
             now: operationTime,
           });
           if (person.role === "manager" && data.tech !== previous?.tech) {
-            const technician = await conn.query(`SELECT 1 FROM ${schema}.pessoas WHERE name = $1 AND active AND role = 'tech'`, [data.tech]);
-            if (!technician.rows.length) fail(400, "Selecione um técnico ativo.");
+            if (!(await activeTechnician(data.tech))) fail(400, "Selecione um técnico ativo.");
           }
           if (person.role === "manager" && !previous) {
             const clients = await conn.query(`SELECT data FROM ${schema}.catalogo WHERE tipo = 'clientes'`);
@@ -394,13 +466,14 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
           if (!previous && ["Pedido de edição", "Solicitação da loja"].includes(data.kind)) {
             const duplicates = await conn.query(`SELECT 1 FROM ${schema}.visitas
               WHERE data->>'kind' = $1 AND data #>> '{occurrence,visitId}' = $2
-                AND ($1 = 'Solicitação da loja' OR (
-                  data #>> '{correction,moduleId}' = $3 AND nullif(data #>> '{correction,usedAt}', '') IS NULL
-                )) LIMIT 1`, [data.kind, String(linkedId), String(data.correction?.moduleId)]);
+                AND (($1 = 'Solicitação da loja' AND data->>'tech' = $4) OR (
+                  $1 = 'Pedido de edição' AND data #>> '{correction,moduleId}' = $3 AND nullif(data #>> '{correction,usedAt}', '') IS NULL
+                )) LIMIT 1`, [data.kind, String(linkedId), String(data.correction?.moduleId), data.tech]);
             if (duplicates.rows.length) fail(409, "Já existe uma solicitação para esta atividade.");
           }
           if (pinnedChecklist || data.checkedIn) data.checklistSnapshot = checklistForVisit;
-          if (data.survey && !previous?.survey) {
+          if (data.survey && (!previous?.survey || (pesquisaVencida(previous.survey, operationTime)
+            && data.survey.token !== previous.survey.token))) {
             if (person.role !== "manager") fail(403, "Somente a gestão pode emitir pesquisa.");
             data.survey = { token: randomBytes(32).toString("base64url"), createdAt: operationTime.toISOString() };
           } else if (previous?.survey) {
@@ -410,6 +483,7 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
         });
         savedVisits.set(id, saved);
         await audit(conn, "visita_salva", person.id, String(id));
+        if (previous && saved.tech !== previous.tech) await audit(conn, "visita_reatribuida", person.id, String(id));
         if (saved.checkedIn && !previous?.checkedIn) await audit(conn, "visita_checkin", person.id, String(id));
         if (saved.report && !previous?.report) await audit(conn, "visita_enviada", person.id, String(id));
         if (saved.correction && saved.status === "done" && previous?.status === "analysis") {
@@ -439,8 +513,26 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
       }
       await conn.query(`INSERT INTO ${schema}.idempotencia (pessoa_id, chave, request_hash, resposta)
         VALUES ($1, $2, $3, '{"ok":true}')`, [person.id, key, hash]);
-      return snapshot(conn, person);
+      return snapshot(conn, person, lightPhotos(req));
     }));
+  });
+
+  // Só o CEP da loja sai do servidor; a localização do técnico não é enviada a terceiros.
+  app.get("/api/cep/:cep", async (req, res) => {
+    await transaction(async (conn) => {
+      const person = await session(conn, req);
+      if (person.role !== "manager") fail(403, "Somente a gestão pode consultar CEP.");
+    });
+    if (!/^\d{8}$/.test(req.params.cep)) fail(400, "CEP inválido.");
+    let geo = "";
+    try {
+      const reply = await cepFetch(`https://cep.awesomeapi.com.br/json/${req.params.cep}`, { signal: AbortSignal.timeout(5000) });
+      const { lat, lng } = reply.ok ? await reply.json() : {};
+      if (Number.isFinite(Number(lat || NaN)) && Number.isFinite(Number(lng || NaN))) geo = `${Number(lat)}, ${Number(lng)}`;
+    } catch (error) {
+      console.error("Falha ao consultar CEP", { name: error.name });
+    }
+    res.json({ geo });
   });
 
   app.post("/api/convites", smallBody, async (req, res) => {
@@ -485,7 +577,7 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
       await lock(conn, "visit:" + id);
       const { rows: [row] } = await conn.query(`SELECT data FROM ${schema}.visitas WHERE id = $1 FOR UPDATE`, [id]);
       const survey = row?.data.survey;
-      if (survey?.token !== code || !(Date.parse(survey.createdAt) >= now().getTime() - 7 * 86400000)) fail(404, "Pesquisa indisponível.");
+      if (survey?.token !== code || pesquisaVencida(survey, now())) fail(404, "Pesquisa indisponível.");
       if (survey.stars) {
         if (rating && (rating.stars !== survey.stars || rating.feedback !== survey.feedback
           || !rating.answers || Object.keys(rating.answers).length !== 7

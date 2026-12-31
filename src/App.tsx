@@ -1,5 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { ApiError, InviteForm, ManageTechnician, RenewLink, SetPassword, SignIn, demo, request, useOperation, type Operation } from "./operacao";
+import { Apresentacao, Cortina, Selo, apresentacaoVista, useQuadros, type Quadro } from "./quadros";
+import { currentPosition, formatCep, formatCnpj, stampPlace, useLocationGate } from "./local";
+import { Foto, FotosContext, criarFotos } from "./fotos";
+import { refazer } from "./reenvio";
 import { ThemeChoice, ThemeToggle } from "./tema";
 import defaultChecklist from "../shared/checklist.json";
 import logo from "./assets/sabor-e-arte-logo.png";
@@ -47,7 +51,6 @@ type VisitReport = {
   evidenceCount: number;
   photos?: string[];
   feedback?: string;
-  satisfactionStars?: number;
   checks?: { question: string; answer: string; note?: string; photo?: string; photos?: string[] }[];
   confirmation: { name: string; role: string; punctual: string; stayed: string; satisfied: string };
 };
@@ -134,6 +137,16 @@ type Visit = {
     intervention?: { action: string; outcome: string };
   };
 };
+
+// Valores vigentes: o último adendo autorizado substitui o relatório original nos números.
+// A data continua a do envio, para a visita não mudar de período.
+function currentReport(visit: Visit): VisitReport | undefined {
+  const latest = visit.addenda?.slice(-1)[0]?.report;
+  return visit.report && latest ? { ...latest, sentAt: visit.report.sentAt } : visit.report;
+}
+const SURVEY_DAYS = 7;
+const surveyExpired = (survey: NonNullable<Visit["survey"]>) => !survey.stars
+  && !(Date.parse(survey.createdAt) >= Date.now() - SURVEY_DAYS * 86_400_000);
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const p: Record<IconName, React.ReactNode> = {
@@ -306,6 +319,7 @@ const clients = [
     status: "Em conformidade",
     contract: "Ativo",
     freezers: 3,
+    cep: "",
     geo: "-22.9056, -47.0608",
     loss: [5.8, 4.9, 4.2, 3.7, 3.1, 2.8],
   },
@@ -318,6 +332,7 @@ const clients = [
     status: "Visita em andamento",
     contract: "Ativo",
     freezers: 5,
+    cep: "",
     geo: "-22.9461, -47.1120",
     loss: [6.1, 6.8, 5.4, 4.8, 4.1, 3.9],
   },
@@ -330,6 +345,7 @@ const clients = [
     status: "Alerta crítico",
     contract: "Ativo",
     freezers: 4,
+    cep: "",
     geo: "-22.8243, -47.0779",
     loss: [3.2, 4.1, 5.8, 7.4, 6.9, 8.2],
   },
@@ -342,6 +358,7 @@ const clients = [
     status: "Pendente de análise",
     contract: "Renovação",
     freezers: 2,
+    cep: "",
     geo: "-22.9239, -47.0422",
     loss: [4.4, 3.9, 4.8, 6.2, 5.7, 6.4],
   },
@@ -354,6 +371,7 @@ const clients = [
     status: "Em conformidade",
     contract: "Ativo",
     freezers: 2,
+    cep: "",
     geo: "-22.8828, -47.0556",
     loss: [5.2, 4.7, 4.1, 3.8, 3.5, 3.0],
   },
@@ -551,9 +569,16 @@ function App() {
   const token = hash.startsWith("#pesquisa/") ? hash.slice("#pesquisa/".length) : "";
   const invite = hash.startsWith("#convite=") ? hash.slice("#convite=".length) : "";
   const auth = useOperation<Visit, ChecklistConfig>(!demo && !token && !invite);
-  if (!demo && invite) return <SetPassword key={invite} code={invite} />;
+  // E-mail de quem acabou de criar a senha, só em memória, para adiantar o login.
+  const [newAccess, setNewAccess] = useState("");
+  if (!demo && invite) return <SetPassword key={invite} code={invite} onEnter={(email) => {
+    setNewAccess(email);
+    // Tira o código usado da barra e do histórico, sem recarregar a página.
+    window.history.replaceState(null, "", "/");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }} />;
   if (!demo && token) return <RemoteSurvey key={token} token={token} />;
-  if (!demo && !auth.operation) return <SignIn loading={auth.loading} busy={auth.busy} error={auth.error} onSubmit={auth.login} />;
+  if (!demo && !auth.operation) return <SignIn loading={auth.loading} busy={auth.busy} error={auth.error} onSubmit={auth.login} email={newAccess} />;
   // A área de trabalho continua montada e oculta enquanto a sessão está bloqueada,
   // para não perder o que ainda não foi confirmado. A chave pela pessoa recria a
   // árvore quando outra conta entra.
@@ -565,6 +590,7 @@ function App() {
         onUpdate={auth.setOperation} session={auth.session} onSessionLost={() => auth.expire()} onLogout={auth.logout}
         authError={auth.locked ? "" : auth.error} />
     </div>
+    {auth.entries > 0 && !auth.locked && <Cortina key={auth.entries} />}
   </>;
 }
 
@@ -612,6 +638,7 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
   const saving = useRef(false);
   const snapshotRequest = useRef(0);
   // Horário da última leitura confirmada pelo servidor, exibido no painel.
+  const [photos] = useState(criarFotos);
   const [lastSync, setLastSync] = useState(() => operation ? new Date().toISOString() : "");
   const accept = (state: OperationState) => { onUpdate(state); setLastSync(new Date().toISOString()); };
   const [saveError, setSaveError] = useState("");
@@ -620,20 +647,45 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
   // Resolve true só quando o servidor devolve o estado gravado. A nova tentativa
   // reutiliza a mesma chave de idempotência: se a primeira gravou, o servidor
   // devolve a leitura atual sem gravar de novo.
-  async function persist(change: OperationChange, key: string = crypto.randomUUID(), message = "Alteração salva", confirm?: () => void): Promise<boolean> {
+  async function persist(intended: OperationChange, retryKey?: string, message = "Alteração salva", confirm?: () => void): Promise<boolean> {
     if (saving.current) return false;
     const generation = session.current;
-    if (new TextEncoder().encode(JSON.stringify(change)).length > 12 * 1024 * 1024) {
-      setSaveError("O envio ultrapassa o limite. Remova fotos desta atividade e tente novamente.");
-      return false;
-    }
+    let change = intended;
+    let key = retryKey ?? crypto.randomUUID();
+    let rebased = false;
     saving.current = true;
     snapshotRequest.current++;
     setPending("save");
     setSaveError("");
     setRetry(null);
     try {
-      const state = await request<OperationState>("operacao", change, key);
+      let state: OperationState | undefined;
+      while (!state) {
+        // Uma nova tentativa repete o mesmo corpo, porque a chave de idempotência é ligada a ele.
+        if (!retryKey && intended.visits) change = await photos.aliviar(change, operation?.visits.filter(({ data }) => change.visits?.some((entry) => entry.data.id === data.id)));
+        if (generation !== session.current) return false;
+        if (new TextEncoder().encode(JSON.stringify(change)).length > 12 * 1024 * 1024) {
+          setSaveError("O envio ultrapassa o limite. Remova fotos desta atividade e tente novamente.");
+          return false;
+        }
+        try {
+          state = await request<OperationState>("operacao", change, key);
+        } catch (failure) {
+          if (!(failure instanceof ApiError) || failure.status !== 409 || operation?.person.role !== "tech" || !intended.visits) throw failure;
+          const latest = await request<OperationState>("operacao");
+          if (generation !== session.current) return false;
+          const result = refazer(intended.visits, operation.visits, latest.visits, latest.person.name);
+          if (result.situacao === "conflito") { setFieldConflict(true); throw failure; }
+          accept(latest);
+          if (result.situacao === "ausente") throw new ApiError(409, "Esta visita não está mais na sua rota. Fale com a gestão.");
+          if (result.situacao === "pausada") throw new ApiError(409, "A gestão pausou esta visita. Suas respostas continuam nesta tela: salve de novo depois da retomada.");
+          if (result.situacao !== "pronta" || rebased) throw failure;
+          rebased = true;
+          change = { ...intended, visits: result.visits };
+          key = crypto.randomUUID();
+          retryKey = undefined;
+        }
+      }
       if (generation !== session.current) return false;
       accept(state);
       confirm?.();
@@ -648,9 +700,7 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
       } else {
         setSaveError(failure instanceof ApiError ? failure.message : "Sem confirmação do servidor. Verifique a conexão; os dados continuam nesta tela.");
         if (failure instanceof ApiError && failure.status === 409) {
-          if (operation?.person.role === "tech") {
-            setFieldConflict(true);
-          } else {
+          if (operation?.person.role !== "tech") {
             try {
               const updated = await request<OperationState>("operacao");
               if (generation === session.current) accept(updated);
@@ -690,6 +740,8 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
   const [kanbanTarget, setKanbanTarget] = useState<number | null>(null);
   const [mode, setMode] = useState<"manager" | "tech">(operation?.person.role ?? "manager");
   const [activeVisitId, setActiveVisitId] = useState<number | null>(null);
+  // Visita cujo envio o servidor acabou de confirmar, para mostrar o recibo nas rotas.
+  const [sentVisitId, setSentVisitId] = useState<number | null>(null);
   const [active, setActive] = useState(() => {
     const page = window.location.hash.replace("#", "");
     return ["Dashboard", "Operações", "Clientes", "Equipe", "Produtos", "Relatórios"].includes(page)
@@ -749,10 +801,10 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [!!operation]);
-  function saveClients(update: SetStateAction<typeof clients>, message = "Cliente cadastrado"): Promise<boolean> {
+  function saveClients(update: SetStateAction<typeof clients>, message = "Cliente cadastrado", confirm?: () => void): Promise<boolean> {
     const data = typeof update === "function" ? update(clientRecords) : update;
-    if (!operation) { setDemoClients(data); notify(message); return Promise.resolve(true); }
-    return persist({ catalog: { kind: "clientes", data, revision: operation.catalog.clientes?.revision ?? 0 } }, undefined, message);
+    if (!operation) { setDemoClients(data); notify(message); confirm?.(); return Promise.resolve(true); }
+    return persist({ catalog: { kind: "clientes", data, revision: operation.catalog.clientes?.revision ?? 0 } }, undefined, message, confirm);
   }
   function saveProducts(update: SetStateAction<string[][]>, message = "Ficha técnica cadastrada"): Promise<boolean> {
     const data = typeof update === "function" ? update(products) : update;
@@ -806,14 +858,17 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
   };
   const activeVisit = visits.find((record) => record.id === activeVisitId);
   if (mode === "tech")
-    return <>{operationStatus}<div inert={!!pending || !!retry || fieldConflict}>
+    return <FotosContext.Provider value={photos}><div className="tech-status">{operationStatus}</div><div inert={!!pending || !!retry || fieldConflict}>
+      <ClientContext.Provider value={clientRecords}>
       <TechnicianApp
+        personId={operation?.person.id ?? "demonstracao"}
+        sentVisitId={sentVisitId}
         key={activeVisit?.id ?? "routes"}
         visits={visits}
         people={people}
         visit={activeVisit}
-        openVisit={(record) => setActiveVisitId(record.id)}
-        returnToRoutes={() => setActiveVisitId(null)}
+        openVisit={(record) => { setSentVisitId(null); setActiveVisitId(record.id); }}
+        returnToRoutes={(sent) => { setSentVisitId(sent ? activeVisitId : null); setActiveVisitId(null); window.scrollTo(0, 0); }}
         onExit={operation?.person.role === "tech" ? onLogout : () => setMode("manager")}
         exitLabel={operation?.person.role === "tech" ? "Sair" : "Painel do gestor"}
         onRefresh={operation ? () => void refresh() : undefined}
@@ -839,7 +894,8 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
             } : record);
           }, message, confirm)}
       />
-    </div></>;
+      </ClientContext.Provider>
+    </div></FotosContext.Provider>;
   const alerts = visits.filter((visit) => visit.status !== "done" && (visit.alert || visit.need));
   // Regiões vêm do cadastro da equipe. No cadastro de acesso atual não há região,
   // então o filtro só aparece quando houver valores reais para escolher.
@@ -847,6 +903,7 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
   const regionFilter = regions.includes(region) ? region : "Todas as regiões";
   const technicianFilter = people.some((person) => person.name === technician) ? technician : "Todos os técnicos";
   return (
+    <FotosContext.Provider value={photos}>
     <StaffContext.Provider value={people}>
     <ClientContext.Provider value={clientRecords}>
     {operationStatus}
@@ -1023,6 +1080,7 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
     </div>
     </ClientContext.Provider>
     </StaffContext.Provider>
+    </FotosContext.Provider>
   );
 }
 
@@ -1266,7 +1324,7 @@ function Dashboard({
     : inPeriod(scheduledDay(visit.date, today)));
   const completed = scheduledInPeriod.filter((visit) => visit.report || visit.status === "done");
   const reportsInPeriod = scheduled.filter((visit) => visit.report && inPeriod(fieldDate(visit.report.sentAt)));
-  const checks = reportsInPeriod.flatMap((visit) => visit.report?.checks ?? [])
+  const checks = reportsInPeriod.flatMap((visit) => currentReport(visit)?.checks ?? [])
     .filter(({ answer }) => answer === "Conforme" || answer === "Desvio");
   const surveys = reportsInPeriod.flatMap(({ survey }) => survey?.stars ? [survey.stars] : []);
   const deviations = checks.filter(({ answer }) => answer === "Desvio");
@@ -1336,9 +1394,9 @@ function Dashboard({
           note={checks.length ? `${checks.length} respostas classificadas em campo` : "Aguardando respostas de campo"} tone="green" />
         <Kpi icon="route" label="Visitas realizadas" value={percent(completed.length, scheduledInPeriod.length)}
           note={`${completed.length} de ${scheduledInPeriod.length} agendadas`} tone="blue" />
-        <Kpi icon="chart" label="Visitas com perda informada" value={percent(reportsInPeriod.filter((visit) => visit.report?.checks?.some((check) =>
+        <Kpi icon="chart" label="Visitas com perda informada" value={percent(reportsInPeriod.filter((visit) => currentReport(visit)?.checks?.some((check) =>
           /erro de processo|excesso de produção/i.test(check.question) && check.answer === "Desvio",
-        )).length, reportsInPeriod.filter((visit) => visit.report?.checks?.some((check) =>
+        )).length, reportsInPeriod.filter((visit) => currentReport(visit)?.checks?.some((check) =>
           /erro de processo|excesso de produção/i.test(check.question) && ["Conforme", "Desvio"].includes(check.answer),
         )).length)} note="Perda por processo ou excesso de produção" tone="gold" />
         <Kpi icon="check" label="Satisfação dos clientes"
@@ -1403,7 +1461,8 @@ function Clients({ visits, clientRecords, setClientRecords }: {
     [filter, setFilter] = useState("Todos"),
     [selectedId, setSelectedId] = useState<number | null>(null),
     [tab, setTab] = useState("Dados cadastrais"),
-    [newOpen, setNewOpen] = useState(false);
+    [newOpen, setNewOpen] = useState(false),
+    [editing, setEditing] = useState(false);
   const term = q.trim().toLowerCase();
   const list = clientRecords.filter(
     (c) =>
@@ -1464,7 +1523,7 @@ function Clients({ visits, clientRecords, setClientRecords }: {
                 <b>{c.name}</b>
                 <small>{c.code}</small>
               </span>
-              <span>{c.cnpj}</span>
+              <span>{formatCnpj(c.cnpj)}</span>
               <span>{c.address}</span>
               <span>
                 <em className={c.status.includes("Alerta") ? "danger" : c.status.includes("Pendente") || c.contract !== "Ativo" ? "warning" : "ok"}>
@@ -1497,10 +1556,14 @@ function Clients({ visits, clientRecords, setClientRecords }: {
           tab={tab}
           setTab={setTab}
           close={() => setSelectedId(null)}
+          edit={() => setEditing(true)}
         />
       )}
-      {newOpen && <NewClientModal existing={clientRecords} close={() => setNewOpen(false)}
-        save={(client) => setClientRecords((current) => [...current, client], "Cliente cadastrado")} />}
+      {/* A chave recomeça o formulário se outra pessoa alterar este cliente antes de salvar. */}
+      {selected && editing && <ClientModal key={JSON.stringify(selected)} client={selected} existing={clientRecords} close={() => setEditing(false)}
+        save={(client, message) => setClientRecords((current) => current.map((item) => item.id === client.id ? client : item), message, () => setEditing(false))} />}
+      {newOpen && <ClientModal existing={clientRecords} close={() => setNewOpen(false)}
+        save={(client, message) => setClientRecords((current) => [...current, client], message)} />}
     </>
   );
 }
@@ -1511,7 +1574,9 @@ function ClientDrawer({
   tab,
   setTab,
   close,
+  edit,
 }: {
+  edit: () => void;
   client: ClientRecord;
   visits: Visit[];
   tab: string;
@@ -1520,15 +1585,14 @@ function ClientDrawer({
 }) {
   const [closing, requestClose] = useSurfaceClose(close, "--drawer-close-duration");
   useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") requestClose(); };
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape" && !document.querySelector(".modal[role=dialog]")) requestClose(); };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
   });
   const records = visits.filter((visit) => recordDate(visit)).sort((a, b) => recordDate(b).localeCompare(recordDate(a)));
   const reports = records.filter((visit) => visit.report);
-  const lossReports = reports.filter((visit) => visit.report?.checks?.some((check) => lossPattern.test(check.question)));
-  const withLoss = lossReports.filter((visit) => visit.report?.checks?.some((check) => lossPattern.test(check.question) && check.answer === "Desvio"));
-  const geo = client.geo.replace(/[\s,]/g, "") ? client.geo : "Não informada";
+  const lossReports = reports.filter((visit) => currentReport(visit)?.checks?.some((check) => lossPattern.test(check.question)));
+  const withLoss = lossReports.filter((visit) => currentReport(visit)?.checks?.some((check) => lossPattern.test(check.question) && check.answer === "Desvio"));
   const shortDate = (value: string) => new Date(value).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
   return (
     <>
@@ -1558,12 +1622,14 @@ function ClientDrawer({
             <>
               <div className="section-title">
                 <h3>Dados cadastrais</h3>
+                <button type="button" onClick={edit}>Editar cadastro</button>
               </div>
               <div className="info-grid">
-                <Info l="CNPJ" v={client.cnpj} />
+                <Info l="CNPJ" v={formatCnpj(client.cnpj)} />
                 <Info l="Contrato" v={client.contract} />
                 <Info l="Endereço" v={client.address} />
-                <Info l="Geolocalização" v={geo} />
+                <Info l="CEP" v={client.cep || "Não informado"} />
+                <Info l="Ponto do CEP para conferir fotos" v={client.geo ? "Registrado" : "Não obtido. Edite o cadastro para buscar de novo."} />
               </div>
               <div className="section-title">
                 <h3>Equipamentos em comodato</h3>
@@ -1589,9 +1655,9 @@ function ClientDrawer({
               </div>
               {!records.length && <p className="empty-note">Nenhum checklist enviado ou ocorrência registrada para este cliente.</p>}
               {records.map((visit) => {
-                const checks = visit.report?.checks ?? [];
+                const checks = currentReport(visit)?.checks ?? [];
                 const deviations = checks.filter((check) => check.answer === "Desvio").length;
-                const photos = (visit.report?.photos?.filter(Boolean).length ?? 0) + checks.reduce((sum, check) => sum + (check.photos?.length ?? (check.photo ? 1 : 0)), 0);
+                const photos = (currentReport(visit)?.photos?.filter(Boolean).length ?? 0) + checks.reduce((sum, check) => sum + (check.photos?.length ?? (check.photo ? 1 : 0)), 0);
                 return <div className="history" key={visit.id}>
                   <span className={deviations || visit.occurrence ? "warn" : ""}>
                     <Icon name={visit.occurrence ? "alert" : "clipboard"} />
@@ -1618,7 +1684,7 @@ function ClientDrawer({
               {!lossReports.length && <p className="empty-note">Ainda não há checklists com perguntas de perda para este cliente.</p>}
               {!!lossReports.length && <ul className="loss-history">
                 {lossReports.map((visit) => {
-                  const losses = visit.report?.checks?.filter((check) => lossPattern.test(check.question) && check.answer === "Desvio") ?? [];
+                  const losses = currentReport(visit)?.checks?.filter((check) => lossPattern.test(check.question) && check.answer === "Desvio") ?? [];
                   return <li key={visit.id}>
                     <time dateTime={visit.report?.sentAt}>{shortDate(visit.report?.sentAt ?? "")}</time>
                     <span>{losses.length ? losses.map((check) => check.question).join(" · ") : "Sem perda informada"}</span>
@@ -1641,19 +1707,20 @@ function Info({ l, v }: { l: string; v: string }) {
     </div>
   );
 }
-function NewClientModal({ existing, close, save }: {
+function ClientModal({ client, existing, close, save }: {
+  client?: ClientRecord;
   existing: ClientRecord[];
   close: () => void;
-  save: (client: ClientRecord) => Promise<boolean>;
+  save: (client: ClientRecord, message: string) => Promise<boolean>;
 }) {
   const [busy, setBusy] = useState(false);
-  const digits = (value: string) => value.replace(/\D/g, "");
+  const digits = (value: string) => value.replace(/[^0-9a-z]/gi, "").toUpperCase();
   // Mesmo id e código entre tentativas; o modal fecha quando o cliente aparece no cadastro.
   const pending = useRef<{ id: number; code: string } | null>(null);
   const savedId = pending.current && existing.some((client) => client.id === pending.current?.id) ? pending.current.id : null;
   useEffect(() => { if (savedId !== null) close(); }, [savedId]);
   return (
-    <Modal title="Cadastrar novo cliente" close={() => { if (!busy) close(); }}>
+    <Modal title={client ? "Editar cliente" : "Cadastrar novo cliente"} close={() => { if (!busy) close(); }}>
       <form onSubmit={async (event) => {
         event.preventDefault();
         if (busy) return;
@@ -1662,50 +1729,59 @@ function NewClientModal({ existing, close, save }: {
         const cnpj = String(fields.get("cnpj") ?? "").trim();
         const address = String(fields.get("address") ?? "").trim();
         if (!name || !cnpj || !address) return;
-        const latitude = String(fields.get("latitude") ?? "").trim();
-        const longitude = String(fields.get("longitude") ?? "").trim();
+        const cep = String(fields.get("cep") ?? "").trim();
         const contract = String(fields.get("contract") ?? "Ativo");
         setBusy(true);
-        pending.current ??= { id: localId(), code: `CLI-${String(localId()).slice(-6)}` };
-        await save({ ...pending.current, name, cnpj, address, status: contract, contract, freezers: 0,
-          geo: latitude || longitude ? `${latitude}, ${longitude}` : "", loss: [] });
+        if (!client) pending.current ??= { id: localId(), code: `CLI-${String(localId()).slice(-6)}` };
+        const identity = client ?? pending.current!;
+        // Sem o ponto do CEP o cadastro é salvo; só a distância das fotos fica indisponível.
+        const geo = !cep ? "" : client?.geo && client.cep === cep ? client.geo : await fetch(`/api/cep/${cep.replace("-", "")}`).then((reply) => reply.ok ? reply.json() : null)
+          .then((body) => typeof body?.geo === "string" ? body.geo : "").catch(() => "");
+        await save({ id: identity.id, code: identity.code, name, cnpj, address, cep, status: contract, contract, freezers: client?.freezers ?? 0, geo, loss: client?.loss ?? [] },
+          geo ? client ? "Cliente atualizado" : "Cliente cadastrado" : "Cliente salvo sem o ponto do CEP. As fotos ficam sem conferência de distância.");
         setBusy(false);
       }}>
       <div className="form-grid">
         <label>
           Nome fantasia
-          <input name="name" placeholder="Ex.: Supermercado Central" required maxLength={160} />
+          <input name="name" defaultValue={client?.name} placeholder="Ex.: Supermercado Central" required maxLength={160} />
         </label>
         <label>
           CNPJ
-          <input name="cnpj" placeholder="00.000.000/0000-00" required maxLength={40} inputMode="numeric" onInput={(event) => {
+          <input name="cnpj" defaultValue={client && formatCnpj(client.cnpj)} placeholder="00.000.000/0000-00" required maxLength={18} autoCapitalize="characters" autoComplete="off"
+            pattern="[0-9A-Z]{2}\.[0-9A-Z]{3}\.[0-9A-Z]{3}/[0-9A-Z]{4}-\d{2}" title="CNPJ com 14 posições" onInput={(event) => {
             const field = event.currentTarget;
-            field.setCustomValidity(existing.some((client) => client.id !== pending.current?.id && digits(client.cnpj) && digits(client.cnpj) === digits(field.value)) ? "Já existe um cliente com esse CNPJ." : "");
+            const typed = field.value.slice(0, field.selectionStart ?? field.value.length).replace(/[^0-9a-z]/gi, "").length;
+            field.value = formatCnpj(field.value);
+            // Mantém o cursor depois do mesmo caractere ao editar no meio.
+            let caret = 0;
+            for (let seen = 0; caret < field.value.length && seen < typed; caret++) if (/[0-9A-Z]/.test(field.value[caret])) seen++;
+            field.setSelectionRange(caret, caret);
+            field.setCustomValidity(existing.some((item) => item.id !== (client ?? pending.current)?.id && digits(item.cnpj) && digits(item.cnpj) === digits(field.value)) ? "Já existe um cliente com esse CNPJ." : "");
           }} />
         </label>
         <label>
           Código
-          <input placeholder="Gerado automaticamente" disabled />
+          <input placeholder="Gerado automaticamente" defaultValue={client?.code} disabled />
         </label>
         <label>
           Status do contrato
-          <select name="contract">
+          <select name="contract" defaultValue={client?.contract ?? "Ativo"}>
             <option>Ativo</option>
             <option>Em negociação</option>
+            {client && <option>Inativo</option>}
           </select>
         </label>
         <label className="full">
           Endereço
-          <input name="address" placeholder="Rua, número, bairro, cidade" required maxLength={300} />
+          <input name="address" defaultValue={client?.address} placeholder="Rua, número, bairro, cidade" required maxLength={300} />
         </label>
         <label>
-          Latitude
-          <input name="latitude" placeholder="-22.0000" inputMode="decimal" pattern="-?\d{1,2}([.,]\d+)?" maxLength={20} />
+          CEP
+          <input name="cep" defaultValue={client?.cep} placeholder="00000-000" required={!client || !!client.cep} inputMode="numeric" autoComplete="off" pattern="\d{5}-\d{3}"
+            onInput={(event) => { event.currentTarget.value = formatCep(event.currentTarget.value); }} />
         </label>
-        <label>
-          Longitude
-          <input name="longitude" placeholder="-47.0000" inputMode="decimal" pattern="-?\d{1,3}([.,]\d+)?" maxLength={20} />
-        </label>
+        {client && <p className="full activity-period-help">Visitas já agendadas mantêm o nome e o endereço do dia em que foram criadas.</p>}
       </div>
       <div className="modal-actions">
         <button type="button" onClick={close} disabled={busy}>Cancelar</button>
@@ -1815,7 +1891,7 @@ function Team({ editable, onPeopleChanged, visits, openVisit, savePerson }: {
                   <Icon name="clipboard" /><div><b>{visit.client}</b><small>{columns.find((column) => column.id === visit.status)?.title}</small></div><Icon name="chevron" />
                 </button>)}
                 {editable && <button className="wide-secondary" onClick={() => setEditing(true)}><Icon name="edit" />Editar perfil e região</button>}
-                {!editable && "accountId" in selected && <ManageTechnician key={String(selected.accountId)} id={String(selected.accountId)} name={selected.name}
+                {!editable && "accountId" in selected && <ManageTechnician key={String(selected.accountId)} id={String(selected.accountId)} name={selected.name} openVisits={routes.length}
                   onChanged={() => { close(); onPeopleChanged(); }} />}
               </>}
               </>}
@@ -2055,7 +2131,7 @@ function Kanban({
                           .map((x) => x[0])
                           .join("")}
                       </div>
-                      <small>{v.tech}</small>
+                      <small>{v.tech}{v.status !== "done" && !staff.some((person) => person.name === v.tech) && " (inativo)"}</small>
                       <time>
                         {v.period ? displayPeriod(v.period) : v.date}
                         <b>{v.time}</b>
@@ -2104,7 +2180,7 @@ function Kanban({
             <label>Motivo da visita<select name="kind" aria-label="Motivo da visita" defaultValue="Acompanhamento de rotina" required><option>Acompanhamento de rotina</option><option>Correção de problema</option><option>Treinamento</option><option>Implantação de produto</option><option>Ação de Trade (Festival)</option></select></label>
             <label className="full">Quando esta atividade deve acontecer?<select name="period"><option>Dia</option><option>Semana</option><option>Quinzena</option><option>Mês</option></select></label>
             <p className="full activity-period-help">A atividade será criada no Kanban para o período escolhido. Use “Dia” quando houver uma data específica.</p>
-            <label>Data de referência<input name="date" type="date" required /></label>
+            <label>Data de referência<input name="date" type="date" min={fieldDate(new Date())} required /></label>
             <label>Horário previsto<input name="time" type="time" required /></label>
             <label className="full">Orientação para a execução<textarea name="guidance" placeholder="Descreva o que precisa ser verificado ou realizado no local." /></label>
           </div>
@@ -2119,7 +2195,7 @@ function Kanban({
           initialStatus={selectedStatus}
           close={closeCard}
           save={async (updated, keepOpen) => {
-            const message = updated.survey && !currentCard.survey ? "Link da pesquisa gerado"
+            const message = updated.survey && updated.survey.token !== currentCard.survey?.token ? "Link da pesquisa gerado"
               : updated.status === "done" && currentCard.status !== "done" ? updated.occurrence ? "Cartão concluído" : "Visita aprovada"
                 : updated.status !== currentCard.status ? `Cartão movido para ${stageLabel(updated.status)}` : "Cartão atualizado";
             const saved = await saveCard(currentCard, updated, message);
@@ -2166,6 +2242,19 @@ function VisitModal({
   const [surveyShared, setSurveyShared] = useState(false);
   const staff = useContext(StaffContext);
   const locked = !demo && Boolean(visit.checkedIn || visit.report || visit.occurrence);
+  // Uma visita sem responsável ativo pode mudar de mãos até o envio, mesmo depois do check-in.
+  const orphan = !staff.some((person) => person.name === visit.tech);
+  const techLocked = locked && !(orphan && !visit.report && !visit.occurrence);
+  // Se outra pessoa mudar o cartão com o formulário aberto, o campo intocado acompanha
+  // o servidor e o campo editado aqui pede uma decisão antes de salvar.
+  const server = { tech: visit.tech, time: visit.time, guidance: visit.guidance ?? "", waitingReason: visit.waitingReason ?? "" };
+  const [base, setBase] = useState(server);
+  const local = { tech, time, guidance, waitingReason };
+  const setters = { tech: setTech, time: setTime, guidance: setGuidance, waitingReason: setWaitingReason };
+  const moved = (Object.keys(server) as (keyof typeof server)[]).filter((field) => server[field] !== base[field]);
+  const disputed = moved.filter((field) => local[field] !== base[field] && local[field].trim() !== server[field]);
+  const adoptServer = () => { moved.forEach((field) => setters[field](server[field])); setBase(server); };
+  useEffect(() => { if (moved.length && !disputed.length) adoptServer(); }, [moved.join(), disputed.join()]);
   const changed = status !== visit.status || tech !== visit.tech || time !== visit.time
     || guidance.trim() !== (visit.guidance ?? "") || (status === "waiting" && waitingReason.trim() !== (visit.waitingReason ?? ""));
   const saveChanges = (nextStatus: string) => {
@@ -2240,7 +2329,8 @@ function VisitModal({
       {["analysis", "done"].includes(visit.status) && visit.report && !visit.occurrence && (
         <section className="survey-manager-card">
           <div><h3>Pesquisa do cliente</h3></div>
-          {visit.survey ? (() => { const link = `${window.location.origin}#pesquisa/${visit.survey.token}`; return <div className="survey-link-box">{visit.survey.stars && <strong>Resposta recebida: {visit.survey.stars} {visit.survey.stars === 1 ? "estrela" : "estrelas"} · nota interna {visit.survey.stars * 2}/10</strong>}<button type="button" className="secondary survey-share-button" onClick={() => { setSurveyShared(true); void navigator.clipboard?.writeText(link); }}> <Icon name="arrow" /> {surveyShared ? "Link copiado" : "Compartilhar pesquisa"}</button>{surveyShared && <><small>Link da pesquisa copiado para a área de transferência.</small><code>{link}</code><a className="survey-open-link" href={link}>Abrir pesquisa pública</a></>}</div>; })() : <button type="button" className="primary" onClick={() => void save({ ...visit, survey: { token: crypto.randomUUID(), createdAt: new Date().toISOString() } }, true)}>Gerar link para o cliente</button>}
+          {visit.survey && surveyExpired(visit.survey) ? <p>O link anterior venceu sem resposta.</p> : null}
+          {visit.survey && !surveyExpired(visit.survey) ? (() => { const link = `${window.location.origin}#pesquisa/${visit.survey.token}`; return <div className="survey-link-box">{visit.survey.stars && <strong>Resposta recebida: {visit.survey.stars} {visit.survey.stars === 1 ? "estrela" : "estrelas"} · nota interna {visit.survey.stars * 2}/10</strong>}<button type="button" className="secondary survey-share-button" onClick={() => { setSurveyShared(true); void navigator.clipboard?.writeText(link); }}> <Icon name="arrow" /> {surveyShared ? "Link copiado" : "Compartilhar pesquisa"}</button>{surveyShared && <><small>Link da pesquisa copiado para a área de transferência.</small><code>{link}</code><a className="survey-open-link" href={link}>Abrir pesquisa pública</a></>}</div>; })() : <button type="button" className="primary" onClick={() => void save({ ...visit, survey: { token: crypto.randomUUID(), createdAt: new Date().toISOString() } }, true)}>{visit.survey ? "Gerar novo link" : "Gerar link para o cliente"}</button>}
         </section>
       )}
       <section className="board-edit-fields" aria-label="Gerenciar cartão">
@@ -2260,7 +2350,8 @@ function VisitModal({
         )}
         <label>
           Técnico responsável
-          <select disabled={locked} value={tech} onChange={(e) => setTech(e.target.value)} aria-describedby={locked ? "locked-help" : undefined}>
+          <select disabled={techLocked} value={tech} onChange={(e) => setTech(e.target.value)} aria-describedby={techLocked ? "locked-help" : undefined}>
+            {orphan && <option value={visit.tech}>{visit.tech} (inativo)</option>}
             {staff.map((s) => (
               <option key={s.id}>{s.name}</option>
             ))}
@@ -2270,26 +2361,32 @@ function VisitModal({
           Horário previsto
           <input type="time" disabled={locked} value={time} onChange={(e) => setTime(e.target.value)} aria-describedby={locked ? "locked-help" : undefined} />
         </label>
-        {locked && <p id="locked-help" className="full activity-period-help">Técnico e horário ficam fixos depois do check-in ou do registro.</p>}
+        {locked && <p id="locked-help" className="full activity-period-help">{techLocked ? "Técnico e horário ficam fixos depois do check-in ou do registro."
+          : "O responsável foi desativado. Escolha outro técnico para continuar a visita de onde parou."}</p>}
         <label className="full">
           Observação para o técnico
           <textarea value={guidance} maxLength={2000} disabled={locked && !!visit.report} onChange={(event) => setGuidance(event.target.value)} placeholder="Adicione uma orientação para o atendimento" />
         </label>
       </div>
+      {!!disputed.length && <div className="edit-conflict" role="alert">
+        <p>Outra pessoa alterou este cartão enquanto você editava. Agora consta: {disputed.map((field) => `${{ tech: "técnico", time: "horário", guidance: "observação", waitingReason: "motivo da espera" }[field]} “${server[field] || "vazio"}”`).join("; ")}.</p>
+        <button type="button" className="secondary" onClick={adoptServer}>Usar a versão atual</button>
+        <button type="button" className="secondary" onClick={() => setBase(server)}>Manter o que escrevi</button>
+      </div>}
       <div className="modal-actions">
         <button type="button" onClick={close}>Cancelar</button>
-        {visit.status === "analysis" && status === "analysis" && canMoveVisit(visit, "done") && <button type="button" onClick={() => saveChanges("done")}>{visit.correction || visit.kind === "Solicitação da loja" ? "Aprovar solicitação" : visit.occurrence ? "Concluir ocorrência" : "Aprovar visita"}</button>}
-        <button type="button" className="primary" disabled={!changed || (status === "waiting" && !waitingReason.trim())} onClick={() => saveChanges(status)}>
+        {!disputed.length && visit.status === "analysis" && status === "analysis" && canMoveVisit(visit, "done") && <button type="button" onClick={() => saveChanges("done")}>{visit.correction || visit.kind === "Solicitação da loja" ? "Aprovar solicitação" : visit.occurrence ? "Concluir ocorrência" : "Aprovar visita"}</button>}
+        <button type="button" className="primary" disabled={!changed || !!disputed.length || (status === "waiting" && !waitingReason.trim())} onClick={() => saveChanges(status)}>
           Salvar alterações
         </button>
       </div>
       </section>
-      {visit.report ? <VisitReportSummary report={visit.report} collapsed /> :
-        visit.draft && <VisitReportSummary report={visit.draft} collapsed partial />}
+      {visit.report ? <VisitReportSummary visitId={visit.id} stars={visit.survey?.stars} code={visit.code} report={visit.report} collapsed /> :
+        visit.draft && <VisitReportSummary visitId={visit.id} code={visit.code} report={visit.draft} collapsed partial />}
       {visit.addenda?.map((entry) => <details className="board-record" key={entry.correctionId}>
         <summary>Adendo · {dateTime(entry.at)}</summary>
         <p>{entry.reason}</p>
-        <VisitReportSummary report={entry.report} />
+        <VisitReportSummary visitId={visit.id} code={visit.code} report={entry.report} />
       </details>)}
       {!!visit.movements?.length && (
         <section className="board-history" aria-label="Movimentações do gestor">
@@ -2319,23 +2416,27 @@ function VisitModal({
   );
 }
 
-function VisitReportSummary({ report, collapsed = false, partial = false, showClientEvaluation = true }: {
+function VisitReportSummary({ visitId, stars, report, code, collapsed = false, partial = false, showClientEvaluation = true }: {
+  visitId: number;
+  stars?: number;
+  code: string;
   report: VisitReport;
   collapsed?: boolean;
   partial?: boolean;
   showClientEvaluation?: boolean;
 }) {
+  const geo = useContext(ClientContext).find((client) => client.code === code)?.geo;
   return (
     <details className="board-record" open={collapsed ? undefined : true}>
       <summary><span>{partial ? "Registro parcial do técnico" : "Registro enviado pelo técnico"}</span><Icon name="chevron" size={16} /></summary>
       <div className="info-grid">
         <Info l={partial ? "Último salvamento" : "Enviado em"} v={new Date(report.sentAt).toLocaleString("pt-BR")} />
-        <Info l="Temperatura medida" v={`${report.temperature} °C`} />
+        {report.temperature && <Info l="Temperatura medida" v={`${report.temperature} °C`} />}
         {!report.checks && <Info l="Limpeza e conservação adequadas" v={report.clean} />}
         {report.coldNote && <Info l="Justificativa da temperatura" v={report.coldNote} />}
         {report.stockIssue && <Info l="Ocorrência no estoque" v={report.stockIssue} />}
-        <Info l="Lote" v={report.lot} />
-        <Info l="Validade" v={report.expiry.split("-").reverse().join("/")} />
+        {report.lot && <Info l="Lote" v={report.lot} />}
+        {report.expiry && <Info l="Validade" v={report.expiry.split("-").reverse().join("/")} />}
         {!report.checks && productionChecks.map((label, index) => <Info key={label} l={label} v={report.production[index] ?? "Sem resposta"} />)}
         {report.checks?.map((check) => (
           <div className="info" key={check.question}>
@@ -2344,19 +2445,19 @@ function VisitReportSummary({ report, collapsed = false, partial = false, showCl
             {check.answer === "Desvio" && <>
               <p>{check.note}</p>
               {(check.photos ?? (check.photo ? [check.photo] : [])).map((photo, index) =>
-                <img key={index} className="field-evidence" src={photo} alt={`Evidência de desvio ${index + 1}: ${check.question}`} />)}
+                <Foto key={index} visita={visitId} foto={photo} geo={geo} alt={`Evidência de desvio ${index + 1}: ${check.question}`} />)}
             </>}
           </div>
         ))}
         <Info l="Evidências" v={`${report.evidenceCount} fotos registradas`} />
         {report.feedback && <Info l="Relato da loja" v={report.feedback} />}
-        {report.photos?.map((photo, index) => photo && <img key={index} className="field-evidence" src={photo} alt={["Freezer e armazenagem", "Produto em processo", "Produto final exposto"][index]} />)}
+        {report.photos?.map((photo, index) => photo && <Foto key={index} visita={visitId} foto={photo} geo={geo} alt={["Freezer e armazenagem", "Produto em processo"][index] ?? "Produto final exposto"} />)}
         {showClientEvaluation && <>
-          <Info l="Responsável na loja" v={`${report.confirmation.name} · ${report.confirmation.role}`} />
-          <Info l="Chegou no horário?" v={report.confirmation.punctual} />
-          <Info l="Permaneceu até o fim?" v={report.confirmation.stayed} />
-          <Info l="Satisfeito com o atendimento?" v={report.confirmation.satisfied} />
-          <Info l="Nota do atendimento" v={report.satisfactionStars ? `${report.satisfactionStars} estrelas · ${report.satisfactionStars * 2}/10` : "Não informada"} />
+          {report.confirmation.name && <Info l="Responsável na loja" v={`${report.confirmation.name} · ${report.confirmation.role}`} />}
+          {report.confirmation.punctual && <Info l="Chegou no horário?" v={report.confirmation.punctual} />}
+          {report.confirmation.stayed && <Info l="Permaneceu até o fim?" v={report.confirmation.stayed} />}
+          {report.confirmation.satisfied && <Info l="Satisfeito com o atendimento?" v={report.confirmation.satisfied} />}
+          {stars && <Info l="Nota do atendimento" v={`${stars} ${stars === 1 ? "estrela" : "estrelas"} · ${stars * 2}/10`} />}
         </>}
       </div>
     </details>
@@ -2385,8 +2486,8 @@ function Reports({ visits, notify }: { visits: Visit[]; notify: (s: string) => v
       (!kind || kind === (visit.occurrence ? "occurrence" : "report"));
   });
   const rows = [
-    ["ID", "Visita vinculada", "Tipo", "Loja", "Técnico responsável", "Etapa", "Data e hora", "Registro", "Estado inicial ou pendência", "Intervenção", "Resultado", "Temperatura (°C)", "Lote", "Validade", "Respostas", "Desvios", "Adendos"],
-    ...records.map((visit) => [
+    ["ID", "Visita vinculada", "Tipo", "Loja", "Técnico responsável", "Etapa", "Data e hora", "Registro", "Estado inicial ou pendência", "Intervenção", "Resultado", "Temperatura (°C)", "Lote", "Validade", "Respostas", "Desvios", "Adendos", "Origem dos valores"],
+    ...records.map((visit) => { const report = currentReport(visit); return [
       String(visit.id), String(visit.occurrence?.visitId ?? ""), visit.occurrence ? visit.kind : "Visita",
       visit.client, visit.tech,
       columns.find((column) => column.id === visit.status)?.title ?? visit.status,
@@ -2395,13 +2496,14 @@ function Reports({ visits, notify }: { visits: Visit[]; notify: (s: string) => v
       visit.need ?? "",
       visit.occurrence?.intervention?.action ?? "",
       visit.occurrence?.intervention?.outcome ?? "",
-      visit.report?.temperature ?? "",
-      visit.report?.lot ?? "",
-      visit.report?.expiry ?? "",
-      String(visit.report?.checks?.length ?? ""),
-      visit.report ? String(visit.report.checks?.filter((check) => check.answer === "Desvio").length ?? 0) : "",
-      visit.report ? String(visit.addenda?.length ?? 0) : "",
-    ]),
+      report?.temperature ?? "",
+      report?.lot ?? "",
+      report?.expiry ?? "",
+      String(report?.checks?.length ?? ""),
+      report ? String(report.checks?.filter((check) => check.answer === "Desvio").length ?? 0) : "",
+      report ? String(visit.addenda?.length ?? 0) : "",
+      report ? visit.addenda?.length ? "Último adendo" : "Relatório original" : "",
+    ]; }),
   ];
   const exportCsv = () => {
     const quote = (value: string) => {
@@ -2415,15 +2517,18 @@ function Reports({ visits, notify }: { visits: Visit[]; notify: (s: string) => v
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  const photos = useContext(FotosContext);
   const [printing, setPrinting] = useState(false);
   const auditRef = useRef<HTMLElement>(null);
   const print = async () => {
     setPrinting(true);
     try {
+      await photos.garantir(records);
+      await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
       await Promise.allSettled(Array.from(auditRef.current?.querySelectorAll("img") ?? [], (img) => img.decode()));
       window.print();
     } catch {
-      notify("Não foi possível abrir a impressão.");
+      notify("Não foi possível carregar todas as fotos para a impressão. Tente novamente.");
     } finally {
       setPrinting(false);
     }
@@ -2432,7 +2537,7 @@ function Reports({ visits, notify }: { visits: Visit[]; notify: (s: string) => v
     <>
       <Head title="Relatórios de campo">
         <button type="button" className="secondary" disabled={!records.length} onClick={exportCsv}>Baixar CSV</button>
-        <button type="button" className="primary" disabled={!records.length || printing} onClick={() => void print()}>Imprimir / Salvar PDF</button>
+        <button type="button" className="primary" disabled={!records.length || printing} onClick={() => void print()}>{printing ? "Carregando fotos…" : "Imprimir / Salvar PDF"}</button>
       </Head>
       <section className="card report-filters" aria-label="Filtros de registros">
         <label>Data inicial<input type="date" value={start} max={end || undefined} aria-invalid={invalidDates} onChange={(event) => setStart(event.target.value)} /></label>
@@ -2478,6 +2583,7 @@ function Reports({ visits, notify }: { visits: Visit[]; notify: (s: string) => v
 }
 
 function AuditRecord({ visit }: { visit: Visit }) {
+  const geo = useContext(ClientContext).find((client) => client.code === visit.code)?.geo;
   const report = visit.report;
   const event = visit.occurrence;
   const checks = report?.checks ?? [];
@@ -2515,13 +2621,13 @@ function AuditRecord({ visit }: { visit: Visit }) {
             <p><b>{check.answer}</b> · {check.question}</p>
             {check.note && <p>{check.note}</p>}
             {(check.photos ?? (check.photo ? [check.photo] : [])).map((photo, index) =>
-              <img key={index} className="field-evidence" src={photo} alt={`Foto de evidência ${index + 1}: ${check.question}`} />)}
+              <Foto key={index} visita={visit.id} foto={photo} geo={geo} alt={`Foto de evidência ${index + 1}: ${check.question}`} />)}
           </div>
         )) : <p>Sem respostas detalhadas no formato atual.</p>}
         {!checks.length && report.production.map((answer, index) => <p key={index}>{productionChecks[index]} · {answer}</p>)}
         <div className="audit-photos">{report.photos?.map((photo, index) => photo && <figure key={index}>
-          <img className="field-evidence" src={photo} alt={["Armazenagem", "Produção", "Produto final"][index]} />
-          <figcaption>{["Armazenagem", "Produção", "Produto final"][index]}</figcaption>
+          <Foto visita={visit.id} foto={photo} geo={geo} alt={["Armazenagem", "Produção"][index] ?? "Produto final"} />
+          <figcaption>{["Armazenagem", "Produção"][index] ?? "Produto final"}</figcaption>
         </figure>)}</div>
         {!report.photos?.some(Boolean) && report.evidenceCount > 0 && <p>O registro informa {report.evidenceCount} fotos selecionadas. Arquivos indisponíveis.</p>}
       </section>}
@@ -2637,9 +2743,12 @@ function ChecklistSettings({ config, save, close }: { config: ChecklistConfig; s
   // não exibem perguntas; um módulo esvaziado continua editável.
   const modules = visitModules.filter((module) => [1, 2, 3, 5].includes(module.id));
   const changed = JSON.stringify(draft) !== JSON.stringify(config);
+  // Versão que estava na tela ao começar a edição. Se outra pessoa salvar antes, a gestão decide.
+  const [base, setBase] = useState(config);
+  const disputed = JSON.stringify(base) !== JSON.stringify(config) && changed;
   return <form onSubmit={async (event) => {
     event.preventDefault();
-    if (busy || !changed) return;
+    if (busy || !changed || disputed) return;
     setBusy(true);
     await save(draft);
     setBusy(false);
@@ -2665,7 +2774,12 @@ function ChecklistSettings({ config, save, close }: { config: ChecklistConfig; s
         <button type="button" className="secondary checklist-add" onClick={() => setDraft((current) => ({ ...current, [activeModule]: [...(current[activeModule] ?? []), ["Nova pergunta", "Explique ao profissional o que deve ser observado no local."]] }))}><Icon name="plus" /> Adicionar pergunta</button>
       </div>}
     </div>
-    <div className="modal-actions"><button type="button" onClick={close} disabled={busy}>Cancelar</button><button className="primary" type="submit" disabled={busy || !changed}>{busy ? "Salvando…" : "Salvar perguntas"}</button></div>
+    {disputed && <div className="edit-conflict" role="alert">
+      <p>Outra pessoa salvou o checklist enquanto você editava. Manter a sua edição substitui as perguntas dela.</p>
+      <button type="button" className="secondary" onClick={() => { setDraft(JSON.parse(JSON.stringify(config))); setBase(config); }}>Usar a versão atual</button>
+      <button type="button" className="secondary" onClick={() => setBase(config)}>Manter a minha edição</button>
+    </div>}
+    <div className="modal-actions"><button type="button" onClick={close} disabled={busy}>Cancelar</button><button className="primary" type="submit" disabled={busy || !changed || disputed}>{busy ? "Salvando…" : "Salvar perguntas"}</button></div>
   </form>;
 }
 
@@ -2817,12 +2931,23 @@ function ConnectionState({ remote, className = "" }: { remote: boolean; classNam
   const online = useOnline();
   return <div className={`tech-sync ${className}`} data-offline={remote && !online} role="status">
     <i></i>
-    <Icon name="wifi" />
-    {!remote ? "Demonstração" : online ? "Operação" : "Sem conexão"}
+    {!remote ? "Demonstração" : online ? "Conectado" : "Sem conexão"}
   </div>;
 }
 
-function EvidenceList({ photos, label, onRemove, disabled }: {
+function LocationNotice({ gate }: { gate: ReturnType<typeof useLocationGate> }) {
+  if (gate.ready) return null;
+  return <div className="location-notice" role="status">
+    {gate.status === "checking" ? <p>Obtendo sua localização para liberar a câmera…</p> : <>
+      <p><b>Localização necessária para fotografar.</b> Permita o acesso nas configurações do navegador para este site e ligue o GPS do aparelho.</p>
+      <button type="button" className="secondary" onClick={() => void gate.check()}>Permitir localização</button>
+    </>}
+  </div>;
+}
+
+function EvidenceList({ visitId, photos, label, onRemove, disabled, geo }: {
+  visitId: number;
+  geo?: string;
   photos: string[];
   label: string;
   onRemove?: (index: number) => void;
@@ -2831,15 +2956,23 @@ function EvidenceList({ photos, label, onRemove, disabled }: {
   if (!photos.length) return null;
   return <ul className="evidence-list" aria-label={label}>
     {photos.map((photo, index) => <li key={index}>
-      <img className="field-evidence" src={photo} alt={`${label} ${index + 1}`} />
+      <Foto visita={visitId} foto={photo} geo={geo} alt={`${label} ${index + 1}`} />
       {onRemove && <button type="button" className="secondary" disabled={disabled} onClick={() => onRemove(index)}
         aria-label={`Remover ${label.toLowerCase()} ${index + 1}`}>Remover</button>}
     </li>)}
   </ul>;
 }
 
-function RouteCalendar({ visits, people, initialTechnician, onOpenVisit }: {
+const ROUTE_SCENE: Quadro[] = [
+  { alvo: ".tech-welcome, .route-calendar-bar", de: { opacity: 0, transform: "translateY(10px)" }, passo: 60, duracao: 320 },
+  { alvo: ".route-calendar-visit", de: { opacity: 0, transform: "translateY(16px)" }, inicio: 120, passo: 60, duracao: 380 },
+];
+
+function RouteCalendar({ visits, people, remote, sentVisit, initialTechnician, onOpenVisit, onIntroduction }: {
   visits: Visit[];
+  remote: boolean;
+  sentVisit?: Visit;
+  onIntroduction: () => void;
   people: typeof staff;
   initialTechnician?: string;
   onOpenVisit: (visit: Visit) => void;
@@ -2861,15 +2994,22 @@ function RouteCalendar({ visits, people, initialTechnician, onOpenVisit }: {
   const fullDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "full", timeZone: "UTC" });
   const openable = (visit: Visit) => !!visit.report || visit.status === "progress" || (visit.status === "planned" && scheduledFor(visit, today));
 
+  const scene = useRef<HTMLElement>(null);
+  useQuadros(scene, ROUTE_SCENE);
+  const todayCount = routes.filter((visit) => scheduledFor(visit, today) && ["planned", "progress"].includes(visit.status)).length;
+  const firstName = remote ? people[0]?.name.trim().split(/\s+/)[0] : "";
+
   const card = (visit: Visit) => {
     const saved = visit.modules?.length ?? 0;
     const next = visitModules.find((module) => !visit.modules?.some((item) => item.id === module.id));
     return <article className="card route-calendar-visit" key={visit.id} data-status={visit.status}>
-      <small>{visit.kind} · {statusTitle(visit.status)}</small>
+      <div className="route-visit-top">
+        <time><span className="sr-only">Horário previsto: </span>{visit.time}</time>
+        <small>{statusTitle(visit.status)}</small>
+      </div>
       <h3>{visit.client}</h3>
       <p>{clients.find((client) => client.code === visit.code)?.address ?? visit.city}</p>
-      <p><b>Horário previsto</b> · {visit.time}</p>
-      {visit.period && <p><b>{visit.period.label}</b> · {displayPeriod(visit.period)}</p>}
+      <p>{visit.kind}{visit.period && visit.period.start !== visit.period.end && <> · {visit.period.label}: {displayPeriod(visit.period)}</>}</p>
       {visit.status === "progress" && !visit.report && <p className="route-visit-state">
         <b>{saved} de {visitModules.length} atividades salvas</b>{next && <> · próxima: {next.title}</>}
       </p>}
@@ -2879,8 +3019,8 @@ function RouteCalendar({ visits, people, initialTechnician, onOpenVisit }: {
       {visit.status === "waiting" && <p className="route-visit-state" data-tone="waiting">
         <b>Pausada pela gestão</b>{visit.waitingReason && <> · {visit.waitingReason}</>}
       </p>}
-      <p><b>Orientação do gestor</b> · {visit.guidance || "Nenhuma orientação adicional registrada."}</p>
-      {openable(visit) ? <button type="button" className="tech-primary" onClick={() => { window.scrollTo(0, 0); onOpenVisit(visit); }}>
+      {visit.guidance && !visit.report && <p className="route-visit-guidance"><b>Orientação do gestor</b><span>{visit.guidance}</span></p>}
+      {openable(visit) ? <button type="button" className={visit.report ? "secondary" : "tech-primary"} onClick={() => { window.scrollTo(0, 0); onOpenVisit(visit); }}>
         {visit.report ? "Consultar visita enviada" : visit.status === "progress" ? "Retomar atendimento" : "Abrir atendimento"}
       </button> : visit.status === "planned" && <p className="route-visit-hint">
         {lastDay(visit) < today ? "A data programada já passou. Fale com a gestão para reagendar." : "O atendimento fica disponível na data programada."}
@@ -2889,42 +3029,51 @@ function RouteCalendar({ visits, people, initialTechnician, onOpenVisit }: {
   };
 
   return (
-    <section className="route-calendar" aria-label="Calendário de rotas">
-      <div className="tech-welcome"><h1>Calendário de rotas</h1><p>Veja onde você vai e o que precisa fazer em cada visita.</p></div>
+    <section className="route-calendar" aria-label="Calendário de rotas" ref={scene}>
+      <div className="tech-welcome">
+        <ConnectionState remote={remote} />
+        <h1>{firstName ? `Olá, ${firstName}` : "Suas rotas"}</h1>
+        <p>{todayCount ? `${todayCount} ${todayCount === 1 ? "visita" : "visitas"} para hoje.` : "Nenhuma visita pendente para hoje."}</p>
+      </div>
+      {sentVisit?.report && <section className="route-sent" role="status">
+        <Selo />
+        <div><h2>Visita enviada para revisão</h2><p><b>{sentVisit.client}</b> já aparece para a gestão em “Em revisão”.</p></div>
+      </section>}
       {resume.length > 0 && <section className="route-resume" aria-labelledby="route-resume-title">
         <h2 id="route-resume-title">Em andamento</h2>
         {resume.map(card)}
       </section>}
-      <div className="route-calendar-filters form-grid">
-        {people.length > 1 && <label>Técnico
+      <div className="route-calendar-bar">
+        {people.length > 1 && <label className="route-technician">Técnico
           <select value={technician} onChange={(event) => setTechnician(event.target.value)}>
             {people.map((person) => <option key={person.id}>{person.name}</option>)}
           </select>
         </label>}
-        <label>Ir para a data<input type="date" value={day} onChange={(event) => {
-          if (/^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) setDay(event.target.value);
-        }} /></label>
+        <div className="route-calendar-nav">
+          <button type="button" className="secondary" onClick={() => setDay(shiftCalendarDay(day, -7))} aria-label="Semana anterior">‹</button>
+          <button type="button" className="secondary" onClick={() => setDay(today)} aria-pressed={day === today}>Hoje</button>
+          <input type="date" value={day} aria-label="Ir para a data" onChange={(event) => {
+            if (/^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) setDay(event.target.value);
+          }} />
+          <button type="button" className="secondary" onClick={() => setDay(shiftCalendarDay(day, 7))} aria-label="Próxima semana">›</button>
+        </div>
+        <div className="route-calendar-week" role="group" aria-label="Dias da semana">
+          {dates.map((date, index) => {
+            const count = routes.filter((visit) => scheduledFor(visit, date)).length;
+            return <button type="button" key={date} aria-pressed={date === day} aria-label={`${fullDate.format(new Date(`${date}T12:00:00Z`))}${date === today ? ", hoje" : ""}, ${count} ${count === 1 ? "visita" : "visitas"}`} onClick={() => setDay(date)} data-today={date === today}>
+              <span>{["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"][index]}</span>
+              <b>{Number(date.slice(-2))}</b>
+              <small>{count || ""}</small>
+            </button>;
+          })}
+        </div>
       </div>
-      <div className="route-calendar-nav">
-        <button type="button" className="secondary" onClick={() => setDay(shiftCalendarDay(day, -7))} aria-label="Semana anterior">‹</button>
-        <button type="button" className="secondary" onClick={() => setDay(today)} aria-pressed={day === today}>Hoje</button>
-        <button type="button" className="secondary" onClick={() => setDay(shiftCalendarDay(day, 7))} aria-label="Próxima semana">›</button>
-      </div>
-      <div className="route-calendar-week" role="group" aria-label="Dias da semana">
-        {dates.map((date, index) => {
-          const count = routes.filter((visit) => scheduledFor(visit, date)).length;
-          return <button type="button" key={date} aria-pressed={date === day} aria-label={`${fullDate.format(new Date(`${date}T12:00:00Z`))}${date === today ? ", hoje" : ""}, ${count} ${count === 1 ? "visita" : "visitas"}`} onClick={() => setDay(date)} data-today={date === today}>
-            <span>{["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"][index]}</span>
-            <b>{Number(date.slice(-2))}</b>
-            <small>{count ? `${count} visita${count === 1 ? "" : "s"}` : "—"}</small>
-          </button>;
-        })}
-      </div>
-      <h2 aria-live="polite">{fullDate.format(new Date(`${day}T12:00:00Z`))}</h2>
-      {dayRoutes.length === 0 && <p>Nenhuma visita programada para este dia.</p>}
-      {upcoming && <button type="button" className="secondary" onClick={() => setDay(upcoming)}>Ver próxima data com visitas</button>}
+      <h2 className="route-day" aria-live="polite">{fullDate.format(new Date(`${day}T12:00:00Z`))}</h2>
+      {dayRoutes.length === 0 && <p className="route-visit-hint">Nenhuma visita programada para este dia.</p>}
       {dayRoutes.filter((visit) => !resume.includes(visit)).map(card)}
       {dayRoutes.some((visit) => resume.includes(visit)) && <p className="route-visit-hint">A visita iniciada neste dia está em “Em andamento”, no topo.</p>}
+      {upcoming && <button type="button" className="secondary" onClick={() => setDay(upcoming)}>Ver próxima data com visitas</button>}
+      <button type="button" className="route-intro" onClick={onIntroduction}>Como funciona o atendimento</button>
     </section>
   );
 }
@@ -2934,7 +3083,17 @@ type Submission = {
   status: "sending" | "failed";
 };
 
+const CHECKIN_SCENE: Quadro[] = [
+  { alvo: ".visit-module-intro", de: { opacity: 0, transform: "translateY(14px)" }, inicio: 160, duracao: 340 },
+  { alvo: ".visit-module-list > *", de: { opacity: 0, transform: "translateY(18px)" }, inicio: 220, passo: 60, duracao: 360 },
+];
+const SAVED_SCENE: Quadro[] = [
+  { alvo: ".visit-module-card[data-state=next]", de: { opacity: 0, transform: "translateY(14px) scale(0.98)" }, inicio: 180, duracao: 380 },
+];
+
 function TechnicianApp({
+  personId,
+  sentVisitId,
   visits,
   people,
   visit,
@@ -2949,11 +3108,13 @@ function TechnicianApp({
   onOccurrence,
   checklistConfig,
 }: {
+  personId: string;
+  sentVisitId: number | null;
   visits: Visit[];
   people: typeof staff;
   visit: Visit | undefined;
   openVisit: (visit: Visit) => void;
-  returnToRoutes: () => void;
+  returnToRoutes: (sent?: boolean) => void;
   onExit: () => void;
   exitLabel: string;
   onRefresh?: () => void;
@@ -2964,6 +3125,7 @@ function TechnicianApp({
   onOccurrence: (record: Visit, message?: string, confirm?: () => void) => Promise<boolean>;
   checklistConfig: ChecklistConfig;
 }) {
+  const geo = useContext(ClientContext).find((client) => client.code === visit?.code)?.geo;
   const [occurrenceOpen, setOccurrenceOpen] = useState(false);
   const [requestModule, setRequestModule] = useState<(typeof visitModules)[number] | null>(null);
   const [requestBusy, setRequestBusy] = useState(false);
@@ -2990,6 +3152,10 @@ function TechnicianApp({
   // mostra a gravação. Em falha, as respostas continuam na tela para nova tentativa.
   const [submission, setSubmission] = useState<Submission | null>(null);
   const [confirmed, setConfirmed] = useState("");
+  const [justCheckedIn, setJustCheckedIn] = useState(false);
+  // Uma visita em andamento tem prioridade: a apresentação espera a próxima entrada.
+  const [introduction, setIntroduction] = useState(() => !visit && !sentVisitId && !apresentacaoVista(personId)
+    && !visits.some((record) => record.status === "progress" && !record.occurrence));
   const [dirty, setDirty] = useState(false);
   const sending = submission?.status === "sending";
   const failed = submission?.status === "failed";
@@ -3010,6 +3176,7 @@ function TechnicianApp({
   const hasNextQuestion = questionIndex < questions.length;
   const reviewingModule = questions.length > 0 && questionIndex > questions.length;
   const stepContent = useRef<HTMLElement>(null);
+  useQuadros(stepContent, justCheckedIn ? CHECKIN_SCENE : SAVED_SCENE, step === 0 && !visit?.report && (justCheckedIn || !!confirmed));
   useEffect(() => {
     if (step !== 0) stepContent.current?.focus({ preventScroll: true });
   }, [step, questionIndex]);
@@ -3027,11 +3194,12 @@ function TechnicianApp({
     const confirm = () => {
       setSubmission(null);
       setDirty(false);
-      if (kind === "final") returnToRoutes();
-      else if (kind !== "checkin") {
+      if (kind === "final") returnToRoutes(true);
+      else if (kind === "checkin") { setJustCheckedIn(true); window.scrollTo(0, 0); }
+      else {
         setConfirmed(kind === "addendum"
           ? `Correção de “${moduleTitle(step)}” recebida e enviada para revisão.`
-          : `“${moduleTitle(step)}” salva no servidor.`);
+          : `“${moduleTitle(step)}” salva no servidor.${step === 4 && need ? " A solicitação da loja foi enviada à gestão." : ""}`);
         changeStep(0);
       }
     };
@@ -3041,12 +3209,18 @@ function TechnicianApp({
     touch();
     if (question) setAnswers((current) => ({ ...current, [question[0]]: value }));
   };
+  const refusePhoto = () => {
+    location.block();
+    setPhotoError("A foto não foi anexada: permita o acesso à localização e tire a foto novamente.");
+  };
   const attachEvidence = async (file: File | undefined, savePhoto: (photo: string) => void) => {
     setPhotoError("");
     if (!file) return;
     setPhotoBusy(true);
     try {
-      savePhoto(await compactEvidence(file));
+      const place = await currentPosition();
+      if (!place) return refusePhoto();
+      savePhoto(stampPlace(await compactEvidence(file), place));
       touch();
     } catch {
       setPhotoError("Não foi possível ler a foto. Tente fotografar novamente.");
@@ -3064,8 +3238,10 @@ function TechnicianApp({
     const selected = Array.from(files).slice(0, capacity);
     setPhotoBusy(true);
     try {
+      const place = await currentPosition();
+      if (!place) return refusePhoto();
       const compacted = [];
-      for (const file of selected) compacted.push(await compactEvidence(file));
+      for (const file of selected) compacted.push(stampPlace(await compactEvidence(file), place));
       savePhotos(compacted);
       touch();
       if (files.length > capacity) setPhotoError(`Foram anexadas ${capacity} foto${capacity === 1 ? "" : "s"}. O limite da visita é de 10 fotos.`);
@@ -3101,6 +3277,7 @@ function TechnicianApp({
     response?.answer === "Desvio" && !responsePhotos.length && "Anexe a foto do desvio",
   ] : evidenceStep ? [!photos[step === 1 ? 0 : 1] && "Anexe a foto para continuar"] : pending).filter(Boolean);
   const canNext = !photoBusy && !sending && missing.length === 0;
+  const location = useLocationGate(evidenceStep || (step === 6 && introductory) || response?.answer === "Desvio");
   const changeQuestion = (index: number, backwards = index < questionIndex) => {
     setMovingBack(backwards);
     setQuestionIndex(index);
@@ -3110,7 +3287,7 @@ function TechnicianApp({
   const changeStep = (target: number) => {
     setLockedModule(null);
     setStep(target);
-    if (target !== 0) setConfirmed("");
+    if (target !== 0) { setConfirmed(""); setJustCheckedIn(false); }
     changeQuestion(target === 3 || target === 5 ? 1 : 0);
   };
   const next = () => {
@@ -3166,12 +3343,11 @@ function TechnicianApp({
       occurrence: { title: "Solicitação de mudança da loja", source: "Encaminhamento do atendimento", reporter: confirmation.name.trim(), createdAt: savedAt, visitId: visit.id },
     } : undefined;
     if (approvedCorrection) {
-      void submit("addendum", (confirm) => updateVisit({ status: "analysis", modules, report, waitingReason: undefined }, followUp, approvedCorrection.id, "Correção enviada para revisão", confirm));
+      void submit("addendum", (confirm) => updateVisit({ status: "analysis", modules, report, waitingReason: undefined }, followUp, approvedCorrection.id, "", confirm));
     } else if (step === 6) {
-      void submit("final", (confirm) => updateVisit({ status: "analysis", modules, report, draft: undefined }, undefined, undefined, "Visita enviada para revisão", confirm));
+      void submit("final", (confirm) => updateVisit({ status: "analysis", modules, report, draft: undefined }, undefined, undefined, "", confirm));
     } else {
-      void submit("module", (confirm) => updateVisit({ modules, draft: report }, followUp, undefined,
-        followUp ? "Atividade salva e solicitação enviada à gestão" : "Atividade salva", confirm));
+      void submit("module", (confirm) => updateVisit({ modules, draft: report }, followUp, undefined, "", confirm));
     }
   };
   function confirmationLabel(index: number) {
@@ -3184,42 +3360,28 @@ function TechnicianApp({
   };
   const submissionNote = submission && <p className="step-pending submission-state" data-state={submission.status}
     role={failed ? "alert" : "status"}>
-    {sending ? "Enviando ao servidor… aguarde a confirmação." : "Envio não confirmado. Os dados continuam nesta tela. Tente novamente quando houver conexão."}
+    {sending ? "Enviando ao servidor… aguarde a confirmação." : "Envio não confirmado. Os dados continuam nesta tela. Veja o aviso no topo e tente novamente."}
   </p>;
-  const occurrenceAction = started && step === 0 && visit && !visit.report && visit.status === "progress" && (
-    <>
-      <button className="visit-occurrence-trigger" type="button" onClick={() => setOccurrenceOpen(true)} aria-label="Registrar ocorrência" title="Registrar ocorrência" aria-haspopup="dialog">
-        <Icon name="plus" />
-      </button>
-      {occurrenceOpen && <OccurrenceForm
-        store={visit}
-        close={() => setOccurrenceOpen(false)}
-        save={(record) => onOccurrence(record, undefined, () => setOccurrenceOpen(false))}
-      />}
-    </>
-  );
-  const guidance = visit?.guidance && (
-    <aside className="offline-note" aria-label="Orientação do gestor">
-      <Icon name="clipboard" />
-      <p>
-        <b>Orientação do gestor</b>
-        <span style={{ whiteSpace: "pre-wrap" }}>{visit.guidance}</span>
-      </p>
-    </aside>
-  );
+  const canReportOccurrence = started && step === 0 && !!visit && !visit.report && visit.status === "progress";
+  const guidance = visit?.guidance && (step === 0
+    ? <aside className="visit-guidance" aria-label="Orientação do gestor"><b>Orientação do gestor</b><p>{visit.guidance}</p></aside>
+    : <details className="visit-guidance"><summary>Orientação do gestor <Icon name="chevron" size={16} /></summary><p>{visit.guidance}</p></details>);
   if (!visit)
     return (
       <div className="tech-app">
         <header>
           <img src={logo} alt="Sabor e Arte" />
-          <ConnectionState remote={remote} />
           <ThemeToggle className="tech-theme" />
-          {onRefresh && <button type="button" onClick={onRefresh}>Atualizar</button>}
+          {onRefresh && <button type="button" className="tech-refresh" onClick={onRefresh} aria-label="Atualizar" title="Atualizar">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6" /></svg>
+          </button>}
           <button type="button" onClick={onExit}>{exitLabel}</button>
         </header>
         <main className="tech-home">
-          <RouteCalendar visits={visits} people={people} onOpenVisit={openVisit} />
+          <RouteCalendar visits={visits} people={people} remote={remote} sentVisit={visits.find((record) => record.id === sentVisitId)}
+            onOpenVisit={openVisit} onIntroduction={() => setIntroduction(true)} />
         </main>
+        {introduction && <Apresentacao pessoa={personId} fechar={() => setIntroduction(false)} />}
         {toast && (
           <div className="toast" role="status">
             <Icon name="check" />
@@ -3229,7 +3391,7 @@ function TechnicianApp({
       </div>
     );
   const nextModule = visitModules.find((module) => !completedModules.some((saved) => saved.id === module.id));
-  const confirmedNote = confirmed && <p className="offline-note confirmed-note" role="status"><Icon name="check" /> <span>{confirmed}</span></p>;
+  const confirmedNote = confirmed && <p className="offline-note confirmed-note" role="status"><Selo /> <span>{confirmed}</span></p>;
   return (
     <div className="tech-app visit-flow">
       <header className="visit-top">
@@ -3239,7 +3401,6 @@ function TechnicianApp({
           <b>{visit?.client}</b>
         </div>
         <ConnectionState remote={remote} className="visit-demo" />
-        {occurrenceAction}
       </header>
       <div className={`tech-progress ${step !== 0 ? "tech-progress-module" : ""}`}>
         <div>
@@ -3258,11 +3419,11 @@ function TechnicianApp({
           <>
             {confirmedNote}
             <div className="visit-module-intro"><h1>Registro da visita</h1><p>Consulte as respostas e fotos. Para alterar uma atividade de rotina, solicite a aprovação do gestor.</p></div>
-            <VisitReportSummary report={visit.report} showClientEvaluation={false} />
+            <VisitReportSummary visitId={visit.id} code={visit.code} report={visit.report} showClientEvaluation={false} />
             {visit.addenda?.map((entry) => <details key={entry.correctionId}>
               <summary>Adendo · {dateTime(entry.at)}</summary>
               <p>{entry.reason}</p>
-              <VisitReportSummary report={entry.report} showClientEvaluation={false} />
+              <VisitReportSummary visitId={visit.id} code={visit.code} report={entry.report} showClientEvaluation={false} />
             </details>)}
             {["rotina", "acompanhamento de rotina"].includes(visit.kind.trim().toLowerCase()) && completedModules.map(({ id }) => {
               const module = visitModules.find((item) => item.id === id);
@@ -3279,26 +3440,30 @@ function TechnicianApp({
         )}
         {step === 0 && started && !visit.report && (
           <>
-            {checkInTime && <p className="offline-note" role="status">
-              <Icon name="check" /> Check-in registrado pelo servidor · {dateTime(checkInTime)}
+            {checkInTime && !confirmed && <p className="offline-note confirmed-note" role="status">
+              <Selo animar={justCheckedIn} /> <span>Check-in registrado pelo servidor · {dateTime(checkInTime)}</span>
             </p>}
             {confirmedNote}
             {visit.status === "waiting" ? <p className="offline-note" role="status">
               <Icon name="clock" /> <span><b>Visita pausada pela gestão.</b> {visit.waitingReason} As atividades ficam bloqueadas até a retomada.</span>
             </p> : <>
-            <div className="visit-module-intro"><h1>Atividades da visita</h1><p>Cada atividade só fica registrada depois que o servidor confirma o salvamento.</p></div>
+            <div className="visit-module-intro"><h1>Atividades da visita</h1><p>Faça na ordem. Cada uma só fica registrada depois da confirmação do servidor.</p></div>
             <div className="visit-module-list">
-            {visitModules.map((module) => {
+            {visitModules.map((module, index) => {
               const saved = completedModules.find((item) => item.id === module.id);
               const available = !!saved || module.id === nextModule?.id;
               return <div key={module.id}>
                 <button type="button" className="visit-module-card" data-state={saved ? "saved" : available ? "next" : "waiting"}
                   aria-describedby={lockedModule === module.id ? "locked-module-message" : undefined}
                   onClick={() => available ? changeStep(module.id) : setLockedModule(module.id)}>
-                  <small>{saved ? `Salva${saved.savedAt ? ` · ${dateTime(saved.savedAt)}` : ""}` : available ? "Próxima atividade" : "Bloqueada"}</small>
+                  <span className="visit-module-mark" aria-hidden="true">{saved ? <Icon name="check" size={16} /> : index + 1}</span>
                   <span className="visit-module-title">{module.title}</span>
-                  <span className="visit-module-description">{module.detail}</span>
-                  <span className="visit-module-action">{saved ? "Revisar atividade" : available ? "Preencher atividade" : "Ver o que falta"} <Icon name={available ? "chevron" : "clock"} size={16} /></span>
+                  <small>{saved ? `Salva${saved.savedAt ? ` · ${dateTime(saved.savedAt)}` : ""}` : available ? "Próxima atividade" : "Bloqueada"}</small>
+                  {available && !saved && <>
+                    <span className="visit-module-description">{module.detail}</span>
+                    <span className="visit-module-action">Preencher atividade <Icon name="chevron" size={16} /></span>
+                  </>}
+                  {saved && <span className="visit-module-review">Revisar</span>}
                 </button>
                 {lockedModule === module.id && <p id="locked-module-message" className="visit-module-lock-message" role="status">
                   Finalize a etapa anterior para liberar este módulo. A próxima atividade é <b>{nextModule?.title}</b>.
@@ -3306,32 +3471,34 @@ function TechnicianApp({
               </div>;
             })}
             </div>
+            {canReportOccurrence && <button className="secondary visit-occurrence-trigger" type="button" onClick={() => setOccurrenceOpen(true)} aria-haspopup="dialog">
+              <Icon name="alert" /> Registrar ocorrência
+            </button>}
             </>}
           </>
         )}
         {step === 0 && !started && !visit.report && (
           <>
-            <StepHead
-              icon="map"
-              title="Chegada ao cliente"
-              text="Confirme sua chegada para iniciar a visita. O horário do check-in é registrado pelo servidor."
-            />
-            <div className="checkin-info">
-              <p><span>Horário previsto</span><b>{visit.time}</b></p>
-            </div>
+            <section className="visit-measurement checkin-card" data-sending={sending}>
+              <span className="checkin-pin" aria-hidden="true"><Icon name="map" size={26} /></span>
+              <StepHead title="Chegada ao cliente" text="Confirme sua chegada para iniciar a visita. O horário do check-in é registrado pelo servidor." />
+              <dl className="checkin-info">
+                <div><dt>Horário previsto</dt><dd>{visit.time}</dd></div>
+                <div><dt>Endereço</dt><dd>{visit.city}</dd></div>
+                <div><dt>Motivo</dt><dd>{visit.kind}</dd></div>
+              </dl>
             {submissionNote}
-            <button type="button" className="tech-primary" disabled={sending} onClick={() => {
-              void submit("checkin", (confirm) => updateVisit({ status: "progress", checkedIn: true }, undefined, undefined, "Check-in registrado", confirm));
+            <button type="button" className="tech-primary" disabled={sending} data-sending={sending} onClick={() => {
+              void submit("checkin", (confirm) => updateVisit({ status: "progress", checkedIn: true }, undefined, undefined, "", confirm));
             }}>
-              <Icon name="map" />
               {sending ? "Registrando check-in…" : failed ? "Tentar registrar o check-in novamente" : "Iniciar visita e registrar check-in"}
             </button>
+            </section>
           </>
         )}
         {step === 1 && introductory && (
           <section className="visit-measurement">
             <StepHead
-              icon="thermo"
               title="Qual é a temperatura do freezer?"
               text="Leia o termômetro e registre o valor exibido."
             />
@@ -3356,14 +3523,14 @@ function TechnicianApp({
           </section>
         )}
         {step === 2 && introductory && (
-          <>
-            <StepHead icon="product" title="Qual lote foi usado nesta produção?" text="Copie o código e a data de validade do rótulo do lote observado." />
+          <section className="visit-measurement">
+            <StepHead title="Qual lote foi usado nesta produção?" text="Copie o código e a data de validade do rótulo do lote observado." />
             <div className="form-grid">
               <label>Lote do produto<input value={lot} onChange={(e) => { touch(); setLot(e.target.value); }}
                 autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={120} enterKeyHint="next" /></label>
               <label>Validade<input type="date" value={expiry} onChange={(e) => { touch(); setExpiry(e.target.value); }} /></label>
             </div>
-          </>
+          </section>
         )}
         {question && (
           <section className="field-question card" key={question[0]}>
@@ -3371,17 +3538,17 @@ function TechnicianApp({
               <p className="field-question-progress">Pergunta {questionIndex} de {questions.length}</p>
               <div className="field-question-segments" aria-hidden="true">
                 {questions.map(([label], index) => (
-                  <span key={label} data-state={index + 1 < questionIndex ? "done" : index + 1 === questionIndex ? "current" : "waiting"} />
+                  <span key={label} data-state={index + 1 === questionIndex ? "current" : answers[label]?.answer === "Desvio" ? "deviation" : answers[label] ? "done" : "waiting"} />
                 ))}
               </div>
             </div>
-            <StepHead icon="clipboard" title={question[0]} text={question[1]} />
+            <StepHead title={question[0]} text={question[1]} />
             <div className="field-options" role="group" aria-label={`Resultado: ${question[0]}`}>
               {[
                 ["Conforme", "Está como deveria estar"],
                 ["Desvio", "Precisa de descrição e foto"],
               ].map(([answer, hint]) => (
-                <button key={answer} type="button" disabled={photoBusy} aria-pressed={response?.answer === answer}
+                <button key={answer} type="button" data-answer={answer} disabled={photoBusy} aria-pressed={response?.answer === answer}
                   onClick={() => {
                     setResponse(answer === "Conforme" ? { answer } : { ...response, answer });
                     if (answer === "Conforme") changeQuestion(questionIndex + 1);
@@ -3396,6 +3563,7 @@ function TechnicianApp({
                 <textarea value={response.note ?? ""} placeholder="Informe onde, o que encontrou e a ação tomada." maxLength={2000}
                   onChange={(event) => setResponse({ ...response, note: event.target.value })} />
               </label>
+              <div className="full"><LocationNotice gate={location} /></div>
               <label className={`photo-task full ${responsePhotos.length ? "added" : ""}`}>
                 <span>{responsePhotos.length ? <Icon name="check" /> : <Icon name="camera" />}</span>
                 <p>
@@ -3403,7 +3571,7 @@ function TechnicianApp({
                   <small>{responsePhotos.length ? `${responsePhotos.length} foto${responsePhotos.length === 1 ? "" : "s"} anexada${responsePhotos.length === 1 ? "" : "s"}` : "Mostre o ponto observado"}</small>
                 </p>
                 <em>{responsePhotos.length ? "Adicionar" : "Fotografar"}</em>
-                <input type="file" accept="image/*" capture="environment" multiple disabled={photoBusy || responsePhotos.length >= 10}
+                <input type="file" accept="image/*" capture="environment" multiple disabled={!location.ready || photoBusy || responsePhotos.length >= 10}
                   aria-label="Anexar foto do desvio"
                   onChange={(event) => {
                     const input = event.currentTarget;
@@ -3417,7 +3585,7 @@ function TechnicianApp({
                   }} />
               </label>
               <div className="full">
-                <EvidenceList photos={responsePhotos} label="Foto do desvio" disabled={photoBusy} onRemove={(index) => {
+                <EvidenceList photos={responsePhotos} label="Foto do desvio" visitId={visit.id} geo={geo} disabled={photoBusy} onRemove={(index) => {
                   const list = responsePhotos.filter((_, position) => position !== index);
                   setResponse({ ...response, photo: list[0], photos: list });
                 }} />
@@ -3427,17 +3595,17 @@ function TechnicianApp({
         )}
         {reviewingModule && (
           <section className="field-question card">
-            <StepHead icon="check" title="Respostas preenchidas" text="Salve a atividade para registrar as respostas no servidor ou volte para revisar a última resposta." />
+            <StepHead title="Respostas preenchidas" text="Salve a atividade para registrar as respostas no servidor ou volte para revisar a última resposta." />
             <p className="field-question-progress">{questions.length} de {questions.length} perguntas respondidas</p>
           </section>
         )}
         {(evidenceStep || (step === 6 && introductory)) && (
           <section className="visit-measurement">
             <StepHead
-              icon="camera"
               title={step === 6 ? "Fotografe a exposição final" : "Registre uma foto"}
               text="Anexe uma imagem nítida para o gestor consultar."
             />
+            <LocationNotice gate={location} />
             {[
               ["Freezers e armazenagem", "Enquadre os equipamentos e termômetros"],
               ["Produto em processo", "Registre fermentação, corte ou assamento"],
@@ -3453,7 +3621,7 @@ function TechnicianApp({
                 </p>
                 <em>{added ? step === 6 ? "Adicionar" : "Refazer" : "Fotografar"}</em>
                 <input type="file" accept="image/*" capture="environment" multiple={step === 6}
-                  disabled={photoBusy || (step === 6 && auditPhotos.length >= 8)} aria-label={`Anexar foto: ${r[0]}`} onChange={(e) => {
+                  disabled={!location.ready || photoBusy || (step === 6 && auditPhotos.length >= 8)} aria-label={`Anexar foto: ${r[0]}`} onChange={(e) => {
                     const input = e.currentTarget;
                     const done = step === 6
                       ? attachEvidenceFiles(input.files, 8 - auditPhotos.length, (list) => setAuditPhotos((current) => [...current, ...list]))
@@ -3462,18 +3630,17 @@ function TechnicianApp({
                   }} />
               </label>;
             })}
-            {step !== 6 && photos[step - 1] && <img className="field-evidence" src={photos[step - 1]} alt={`Foto anexada: ${step === 1 ? "freezers e armazenagem" : "produto em processo"}`} />}
+            {step !== 6 && photos[step - 1] && <Foto visita={visit.id} foto={photos[step - 1]} geo={geo} alt={`Foto anexada: ${step === 1 ? "freezers e armazenagem" : "produto em processo"}`} />}
             {step === 6 && <>
-              <EvidenceList photos={auditPhotos} label="Foto da exposição final" disabled={photoBusy}
+              <EvidenceList photos={auditPhotos} label="Foto da exposição final" visitId={visit.id} geo={geo} disabled={photoBusy}
                 onRemove={(index) => { touch(); setAuditPhotos((current) => current.filter((_, position) => position !== index)); }} />
               <p className="photo-limit">{photos.filter(Boolean).length}/10 fotos na visita · você pode selecionar várias imagens de uma vez.</p>
             </>}
           </section>
         )}
         {step === 4 && introductory && (
-          <>
+          <section className="visit-measurement">
             <StepHead
-              icon="check"
               title="Encerramento técnico"
               text="Registre quem acompanhou a visita na loja e os encaminhamentos combinados."
             />
@@ -3521,7 +3688,7 @@ function TechnicianApp({
               <label>Cargo<input value={confirmation.role} autoComplete="off" maxLength={250}
                 onChange={(e) => { touch(); setConfirmation({ ...confirmation, role: e.target.value }); }} /></label>
             </div>
-          </>
+          </section>
         )}
       </main>
       {requestModule && <Modal title="Solicitar edição de atividade" close={() => { if (!requestBusy) setRequestModule(null); }}>
@@ -3545,6 +3712,11 @@ function TechnicianApp({
           <div className="modal-actions"><button className="primary" type="submit" disabled={requestBusy}>{requestBusy ? "Enviando…" : "Enviar ao gestor"}</button></div>
         </form>
       </Modal>}
+      {canReportOccurrence && occurrenceOpen && <OccurrenceForm
+        store={visit}
+        close={() => setOccurrenceOpen(false)}
+        save={(record) => onOccurrence(record, undefined, () => setOccurrenceOpen(false))}
+      />}
       {step !== 0 && <footer className="step-footer">
         {photoError && <p className="step-pending" role="alert">{photoError}</p>}
         {submissionNote}
@@ -3560,7 +3732,7 @@ function TechnicianApp({
         }}>
           Voltar
         </button>
-        {(!question || response?.answer === "Desvio") && <button type="button" className="tech-primary" disabled={!canNext} aria-describedby={!canNext && !submission ? "step-pending" : undefined} onClick={next}>
+        {(!question || response?.answer === "Desvio") && <button type="button" className="tech-primary" disabled={!canNext} data-sending={sending} aria-describedby={!canNext && !submission ? "step-pending" : undefined} onClick={next}>
           {sending ? "Enviando…" : step === 1 && introductory ? "Continuar para a foto" : step === 2 && introductory ? "Continuar para a foto" : question || hasNextQuestion ? "Continuar" : failed
             ? "Tentar novamente"
             : step === 6
@@ -3659,16 +3831,11 @@ function OccurrenceForm({ store, close, save }: {
   );
 }
 
-function StepHead({ icon, title, text }: { icon: IconName; title: string; text: string }) {
+function StepHead({ title, text }: { title: string; text: string }) {
   return (
     <div className="step-head">
-      <span>
-        <Icon name={icon} />
-      </span>
-      <div>
-        <h1>{title}</h1>
-        <p>{text}</p>
-      </div>
+      <h1>{title}</h1>
+      <p>{text}</p>
     </div>
   );
 }

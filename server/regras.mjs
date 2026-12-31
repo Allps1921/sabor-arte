@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { fotosDe } from "./fotos.mjs";
 import defaultChecklist from "../shared/checklist.json" with { type: "json" };
 
 const states = ["planned", "progress", "waiting", "analysis", "done"];
@@ -42,8 +43,20 @@ const optional = (value, max) => value === undefined || text(value, max);
 const idNumber = (value) => Number.isSafeInteger(value) && value > 0;
 const answered = (value) => ["", "Sim", "Não"].includes(value);
 
+// As fotos novas trazem o local num segmento de comentário logo no início do JPEG.
+// É um indício registrado pelo aparelho, não uma prova: quem controla o cliente pode forjá-lo.
+function hasPlace(value) {
+  const comment = Buffer.from(value.slice(value.indexOf(",") + 1).slice(0, 160), "base64").toString("latin1");
+  const found = /^\xff\xd8\xff\xfe..sa-geo:(-?\d{1,3}\.\d+),(-?\d{1,3}\.\d+),\d+(?!\d)/s.exec(comment);
+  return Boolean(found && Math.abs(Number(found[1])) <= 90 && Math.abs(Number(found[2])) <= 180);
+}
+
+export function pesquisaVencida(survey, now) {
+  return !survey.stars && !(Date.parse(survey.createdAt) >= new Date(now).getTime() - 7 * 86400000);
+}
+
 function photo(value) {
-  if (!text(value, 400_000) || !/^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i.test(value)) return false;
+  if (!text(value, 400_000) || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) return false;
   const encoded = value.slice(value.indexOf(",") + 1);
   const bytes = Buffer.from(encoded, "base64");
   return bytes.length >= 6 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
@@ -183,7 +196,12 @@ function validateLink(next, linkedVisit) {
   "A atividade deve estar vinculada à visita de origem.", 403);
 }
 
-function validateCreation(next, person, linkedVisit) {
+function validateFutureDate(visit, now) {
+  const end = visit.period?.end ?? visit.date.split("/").reverse().join("-");
+  requireRule(end >= agendaDay.format(new Date(now)), "A data da visita já passou. Escolha hoje ou uma data futura.");
+}
+
+function validateCreation(next, person, linkedVisit, now) {
   requireRule(next.report === undefined && next.draft === undefined && !next.checkedIn && !next.modules?.length
     && (next.movements === undefined || (Array.isArray(next.movements) && !next.movements.length))
     && next.addenda === undefined && !next.survey && !next.alert && !next.waitingReason,
@@ -191,6 +209,7 @@ function validateCreation(next, person, linkedVisit) {
   if (person.role === "manager") {
     requireRule(next.status === "planned" && !next.occurrence && !next.correction && !next.need,
       "A atividade deve começar em A fazer.");
+    validateFutureDate(next, now);
     return;
   }
   requireRule(linkedKinds.has(next.kind) && required(next.need, 2000) && !next.correction?.usedAt,
@@ -211,12 +230,17 @@ function validateCreation(next, person, linkedVisit) {
   }
 }
 
-function validateManager(next, previous) {
+function validateManager(next, previous, context, now) {
   ensureUnchanged(next, previous, managementFields);
   if (previous.checkedIn || previous.report || previous.occurrence) {
-    ensureUnchanged(next, previous, ["status", "waitingReason", "guidance", "survey", "movements"]);
+    // Sem isso, uma visita iniciada por quem foi desativado não teria como ser concluída.
+    const orphan = context.technicianInactive && !previous.report && !previous.occurrence;
+    ensureUnchanged(next, previous, ["status", "waitingReason", "guidance", "survey", "movements", ...(orphan ? ["tech"] : [])]);
   }
-  if (previous.survey) {
+  if (next.date !== previous.date || !isDeepStrictEqual(next.period, previous.period)) validateFutureDate(next, now);
+  const renewal = previous.survey && next.survey && next.survey.token !== previous.survey.token
+    && pesquisaVencida(previous.survey, now);
+  if (previous.survey && !renewal) {
     requireRule(isDeepStrictEqual(next.survey, previous.survey), "A resposta da pesquisa é preservada.", 403);
   } else if (next.survey) {
     requireRule(previous.report && ["analysis", "done"].includes(next.status)
@@ -334,13 +358,18 @@ export function validarVisita(next, previous, person, context = {}) {
   const now = (context.now ?? new Date()).toISOString();
   context = { checklist: defaultChecklist, ...context };
   if (!previous) {
-    validateCreation(next, person, context.linkedVisit);
+    validateCreation(next, person, context.linkedVisit, now);
     return next.occurrence ? { ...next, occurrence: { ...next.occurrence, createdAt: now } } : next;
   }
   requireRule(previous.id === next.id, "Atividade inválida.");
   let data = next;
-  if (person.role === "manager") validateManager(next, previous);
-  else data = validateTechnician(next, previous, context, person, now);
+  if (person.role === "manager") validateManager(next, previous, context, now);
+  else {
+    data = validateTechnician(next, previous, context, person, now);
+    const known = fotosDe(previous);
+    requireRule([...fotosDe(next)].every(([key, value]) => known.has(key) || hasPlace(value)),
+      "Foto sem localização. Atualize o aplicativo, permita a localização e tire a foto novamente.");
+  }
 
   // A etapa é a intenção do cliente. O histórico e os horários são do servidor.
   const movements = previous.movements ?? [];

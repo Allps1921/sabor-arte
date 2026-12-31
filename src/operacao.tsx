@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import logo from "./assets/sabor-e-arte-logo.png";
+import { Selo, useQuadros, type Quadro } from "./quadros";
 import { ThemeChoice } from "./tema";
 
 export type Person = { id: string; email: string; name: string; role: "manager" | "tech" };
@@ -22,7 +23,8 @@ export async function request<T>(route: string, data?: unknown, key?: string): P
     method: data === undefined ? "GET" : "POST",
     credentials: "same-origin",
     cache: "no-store",
-    headers: data === undefined ? {} : {
+    headers: data === undefined ? { "X-Sabor-Fotos": "referencia" } : {
+      "X-Sabor-Fotos": "referencia",
       "Content-Type": "application/json",
       ...(key ? { "Idempotency-Key": key } : {}),
     },
@@ -44,6 +46,8 @@ export function useOperation<V, C>(enabled: boolean) {
   // depois de um novo login. Se outra pessoa entrar, a área de trabalho é recriada
   // e o que estava só em memória é descartado.
   const [locked, setLocked] = useState(false);
+  // Conta entradas confirmadas pelo servidor. Uma sessão retomada ao recarregar não conta.
+  const [entries, setEntries] = useState(0);
   const session = useRef(0);
 
   function expire(message = "Sua sessão expirou. Entre novamente para continuar.") {
@@ -86,6 +90,7 @@ export function useOperation<V, C>(enabled: boolean) {
       if (generation !== session.current) return;
       setOperation(state);
       setLocked(false);
+      setEntries((count) => count + 1);
       form.reset();
     } catch (failure) {
       setError(failure instanceof ApiError ? failure.message : "Não foi possível entrar.");
@@ -120,14 +125,26 @@ export function useOperation<V, C>(enabled: boolean) {
     setError("");
   }
 
-  return { operation, setOperation, loading, error, setError, busy, login, logout, locked, expire, discard, session };
+  return { operation, setOperation, loading, error, setError, busy, login, logout, locked, entries, expire, discard, session };
 }
 
-export function SignIn({ loading, busy, error, onSubmit, resume, onDiscard }: {
+const ENTRY_SCENE: Quadro[] = [
+  { alvo: ".entry-brand img", de: { opacity: 0, transform: "translateY(12px) scale(0.94)" }, duracao: 460 },
+  { alvo: ".entry-card", de: { opacity: 0, transform: "translateY(18px)" }, inicio: 70, duracao: 420 },
+];
+const FORM_SCENE: Quadro[] = [
+  { alvo: ":scope > *", de: { opacity: 0, transform: "translateY(10px)" }, inicio: 110, passo: 45, duracao: 300 },
+];
+
+export function SignIn({ loading, busy, error, onSubmit, resume, onDiscard, email = "" }: {
   loading: boolean; busy: boolean; error: string; onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-  resume?: { name: string }; onDiscard?: () => void;
+  resume?: { name: string }; onDiscard?: () => void; email?: string;
 }) {
-  return <main className="entry">
+  const scene = useRef<HTMLElement>(null);
+  const fields = useRef<HTMLFormElement>(null);
+  useQuadros(scene, ENTRY_SCENE);
+  useQuadros(fields, FORM_SCENE, !loading);
+  return <main className="entry" ref={scene}>
     <section className="entry-brand" aria-label="Sabor e Arte +Gestão">
       <img src={logo} alt="Sabor e Arte" />
     </section>
@@ -139,11 +156,11 @@ export function SignIn({ loading, busy, error, onSubmit, resume, onDiscard }: {
           O que não foi confirmado pelo servidor continua só nesta tela. Entre novamente como <b>{resume.name}</b> para
           retomar. Outra conta descarta esse conteúdo.
         </p> : null}
-        {loading ? <p className="entry-loading" role="status">Carregando operação…</p> : <form onSubmit={onSubmit} className="entry-form">
-          <label>E-mail<input name="email" type="email" autoComplete="username" inputMode="email" autoCapitalize="none" required /></label>
-          <label>Senha<input name="password" type="password" autoComplete="current-password" required /></label>
+        {loading ? <p className="entry-loading" role="status">Carregando operação…</p> : <form ref={fields} onSubmit={onSubmit} className="entry-form">
+          <label>E-mail<input name="email" type="email" defaultValue={email} autoComplete="username" inputMode="email" autoCapitalize="none" required /></label>
+          <label>Senha<input name="password" type="password" autoComplete="current-password" autoFocus={!!email} required /></label>
           {error && <p className="entry-error" role="alert">{error}</p>}
-          <button className="primary" type="submit" disabled={busy}>{busy ? "Entrando…" : "Entrar"}</button>
+          <button className="primary" type="submit" disabled={busy} data-sending={busy}>{busy ? "Entrando…" : "Entrar"}</button>
           {onDiscard && <button className="secondary" type="button" disabled={busy} onClick={onDiscard}>Descartar e sair</button>}
         </form>}
       </div>
@@ -151,10 +168,18 @@ export function SignIn({ loading, busy, error, onSubmit, resume, onDiscard }: {
   </main>;
 }
 
-export function SetPassword({ code }: { code: string }) {
+const ACCESS_SCENE: Quadro[] = [
+  { alvo: ":scope > :not(.selo)", de: { opacity: 0, transform: "translateY(10px)" }, inicio: 180, passo: 70, duracao: 320 },
+];
+
+export function SetPassword({ code, onEnter }: { code: string; onEnter: (email: string) => void }) {
+  const scene = useRef<HTMLElement>(null);
+  const card = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [email, setEmail] = useState("");
+  useQuadros(scene, ENTRY_SCENE);
+  useQuadros(card, ACCESS_SCENE, !!email);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -171,22 +196,23 @@ export function SetPassword({ code }: { code: string }) {
       setBusy(false);
     }
   }
-  return <main className="entry">
+  return <main className="entry" ref={scene}>
     <section className="entry-brand" aria-label="Sabor e Arte +Gestão">
       <img src={logo} alt="Sabor e Arte" />
     </section>
     <section className="entry-panel">
       <ThemeChoice className="entry-theme" />
-      <div className="entry-card">
+      <div className="entry-card" ref={card}>
+        {email && <Selo />}
         <h1>{email ? "Senha criada" : "Crie sua senha"}</h1>
         {email ? <>
           <p className="entry-lead">Entre com o e-mail <b>{email}</b> e a senha que você criou.</p>
-          <div className="entry-form"><button className="primary" type="button" onClick={() => window.location.replace("/")}>Entrar</button></div>
+          <div className="entry-form"><button className="primary" type="button" onClick={() => onEnter(email)}>Entrar</button></div>
         </> : <form onSubmit={submit} className="entry-form">
           <label>Nova senha<input name="password" type="password" autoComplete="new-password" minLength={10} maxLength={72} required /></label>
           <label>Repita a senha<input name="confirm" type="password" autoComplete="new-password" minLength={10} maxLength={72} required /></label>
           {error && <p className="entry-error" role="alert">{error}</p>}
-          <button className="primary" type="submit" disabled={busy}>{busy ? "Salvando…" : "Salvar senha"}</button>
+          <button className="primary" type="submit" disabled={busy} data-sending={busy}>{busy ? "Salvando…" : "Salvar senha"}</button>
         </form>}
       </div>
     </section>
@@ -264,7 +290,7 @@ export function RenewLink({ id }: { id: string }) {
   </section>;
 }
 
-export function ManageTechnician({ id, name, onChanged }: { id: string; name: string; onChanged: () => void }) {
+export function ManageTechnician({ id, name, openVisits, onChanged }: { id: string; name: string; openVisits: number; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
@@ -292,7 +318,8 @@ export function ManageTechnician({ id, name, onChanged }: { id: string; name: st
       <div className="modal-actions"><button className="primary" type="submit" disabled={busy}>Salvar nome</button></div>
     </form>
     <p>{confirming
-      ? `Desativar ${name}? O acesso é encerrado agora e não há como reativar por aqui.`
+      ? `Desativar ${name}? O acesso é encerrado agora e não há como reativar por aqui.${openVisits
+        ? ` ${openVisits === 1 ? "Há 1 visita em aberto" : `Há ${openVisits} visitas em aberto`}: depois, escolha outro responsável em Operações.` : ""}`
       : "E-mail errado? Desative este cadastro e convide novamente com o e-mail certo."}</p>
     {error && <p className="entry-error" role="alert">{error}</p>}
     <div className="modal-actions">

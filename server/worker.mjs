@@ -7,6 +7,7 @@ import { createApp, securityHeaders, verifyDatabaseRole } from "./app.mjs";
 const dispatch = new AsyncLocalStorage();
 const bridge = httpServerHandler(createServer((req, res) => dispatch.getStore()(req, res)));
 const refusalBudget = { minute: 0, count: 0 };
+const lightVisits = new Map();
 
 export default {
   async fetch(request, env, ctx) {
@@ -54,6 +55,7 @@ export default {
         auditSecret: env.AUDIT_SECRET,
         clientAddress: () => request.headers.get("CF-Connecting-IP"),
         refusalBudget,
+        lightVisits,
       });
       return await dispatch.run(app, () => bridge.fetch(request, env, ctx));
     } catch (error) {

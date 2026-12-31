@@ -15,7 +15,13 @@ const origin = "https://operacao.example.test";
 const manager = { id: randomUUID(), email: "gestor@example.test", name: "Gestor", role: "manager" };
 const tech = { id: randomUUID(), email: "tecnico@example.test", name: "Técnico Um", role: "tech" };
 const other = { id: randomUUID(), email: "outro@example.test", name: "Técnico Dois", role: "tech" };
-const jpeg = "data:image/jpeg;base64,/9j/4P/Z";
+const plainJpeg = "data:image/jpeg;base64,/9j/4P/Z";
+function stamped(text) {
+  const comment = Buffer.from(text, "latin1");
+  return "data:image/jpeg;base64," + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xfe, 0, comment.length + 2]),
+    comment, Buffer.from([0xff, 0xe0, 0xff, 0xd9])]).toString("base64");
+}
+const jpeg = stamped("sa-geo:-22.905600,-47.060800,20");
 
 // Entrega bytes HTTP ao servidor Node sem abrir uma porta ou acessar a rede.
 function request(server, method, path, headers, body = "") {
@@ -228,6 +234,12 @@ test("PostgreSQL e API protegem a operação e preservam o relatório", async (t
   await rejectPatch({ modules: [{ id: 5 }], draft: {
     ...draft5, checks: [...draft5.checks, draft5.checks[0]],
   } });
+  // A regra de localização vale no servidor, inclusive com maiúsculas no tipo e coordenada impossível.
+  for (const photo of [plainJpeg, plainJpeg.replace("jpeg", "JPEG"), stamped("sa-geo:-122.905600,-47.060800,20")]) {
+    await rejectPatch({ modules: [{ id: 5 }], draft: {
+      ...draft5, checks: [{ ...draft5.checks[0], answer: "Desvio", note: "Observação", photo, photos: [photo] }, ...draft5.checks.slice(1)],
+    } });
+  }
   const deviation = { ...draft5.checks[0], answer: "Desvio" };
   for (const evidence of [{}, { note: "  ", photo: jpeg }, { note: "Observação", photo: "data:image/jpeg;base64,YWJjZA==" }]) {
     await rejectPatch({ modules: [{ id: 5 }], draft: {
@@ -399,11 +411,12 @@ test("PostgreSQL e API protegem a operação e preservam o relatório", async (t
   await sql.exec("SET ROLE sabor_app");
   assert.equal((await route("operacao", { cookie: otherCookie })).status, 401);
   const callsBeforeFailures = authCalls;
-  for (let count = 0; count < 4; count++) {
+  // O acesso correto anterior não consome o limite: só as cinco falhas contam.
+  for (let count = 0; count < 5; count++) {
     assert.equal((await route("login", { data: { email: other.email, password: "erro" } })).status, 401);
   }
   assert.equal((await route("login", { data: { email: other.email, password: "erro" } })).status, 429);
-  assert.equal(authCalls - callsBeforeFailures, 4);
+  assert.equal(authCalls - callsBeforeFailures, 5);
   const runtimeLogs = await sql.query("SELECT DISTINCT evento FROM sabor_arte.auditoria");
   assert.deepEqual(runtimeLogs.rows, [{ evento: "login_tentativa" }]);
   await sql.exec("RESET ROLE");
@@ -420,6 +433,129 @@ test("PostgreSQL e API protegem a operação e preservam o relatório", async (t
     assert.equal(logs.filter(({ evento, pessoa_id, alvo }) =>
       evento === event && pessoa_id === tech.id && alvo === String(target)).length, total, event);
   }
+});
+
+test("Fotos por referência, reatribuição, cadastro e prazos seguem as regras no servidor", async (t) => {
+  const sql = new PGlite();
+  t.after(() => sql.close());
+  await sql.exec("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;");
+  for (const file of (await readdir(migrations)).sort()) await sql.exec(await readFile(new URL(file, migrations), "utf8"));
+  for (const person of [manager, tech, other]) {
+    await sql.query("INSERT INTO sabor_arte.pessoas (id,email,name,role) VALUES ($1,$2,$3,$4)", Object.values(person));
+  }
+  await sql.exec("SET ROLE sabor_app");
+  let clock = "2026-12-02T15:00:00.000Z";
+  let pending = Promise.resolve();
+  const server = createServer(createApp({
+    db: { connect: async () => {
+      const previous = pending;
+      let release;
+      pending = new Promise((resolve) => { release = resolve; });
+      await previous;
+      return { query: sql.query.bind(sql), release };
+    } },
+    now: () => new Date(clock), origin, authUrl: "https://auth.example.test", authKey: "fixture",
+    auditSecret: randomUUID(), adminKey: "sb_secret_fixture",
+    authFetch: async (_url, init) => {
+      const person = [manager, tech, other].find(({ email }) => email === JSON.parse(init.body).email);
+      return Response.json({ user: { id: person.id, email: person.email, email_confirmed_at: clock } });
+    },
+  }));
+  const call = async (path, { cookie, data, light = true } = {}) => {
+    const response = await request(server, data ? "POST" : "GET", "/api/" + path, {
+      ...(cookie ? { cookie } : {}), ...(light ? { "x-sabor-fotos": "referencia" } : {}),
+      ...(data ? { origin, "content-type": "application/json", "idempotency-key": randomUUID() } : {}),
+    }, data ? JSON.stringify(data) : "");
+    return { status: response.status, body: await response.json(), cookie: response.headers.get("set-cookie")?.split(";")[0] };
+  };
+  const login = (person) => call("login", { data: { email: person.email, password: "x" } });
+  // Seis acessos corretos seguidos não bloqueiam a conta.
+  for (let count = 0; count < 6; count++) assert.equal((await login(manager)).status, 200);
+  const managerCookie = (await login(manager)).cookie;
+  const techCookie = (await login(tech)).cookie;
+  const otherCookie = (await login(other)).cookie;
+
+  const client = { id: 1, code: "CLI-001", name: "Padaria", cnpj: "00.000.000/0001-00", address: "Rua Um", geo: "", contract: "Ativo" };
+  const catalog = (data, revision) => call("operacao", { cookie: managerCookie, data: { catalog: { kind: "clientes", data, revision } } });
+  assert.equal((await catalog([{ ...client, cnpj: "xx" }], 0)).status, 400);
+  assert.equal((await catalog([client], 0)).status, 200);
+  assert.equal((await catalog([{ ...client, code: "CLI-002" }], 1)).status, 409);
+  await sql.exec("UPDATE sabor_arte.catalogo SET data = jsonb_set(data, '{0,cnpj}', '\"legado\"')");
+  assert.equal((await catalog([{ ...client, cnpj: "legado", contract: "Inativo", cep: "13010-000" }], 1)).status, 200);
+  assert.equal((await catalog([{ ...client, geo: "-22.9, -47.0" }], 2)).status, 200);
+
+  const visit = (id, change) => ({ id, client: client.name, code: client.code, city: client.address, tech: tech.name,
+    date: "02/12/2026", time: "09:30", kind: "Rotina", status: "planned", ...change });
+  const create = (data) => call("operacao", { cookie: managerCookie, data: { visits: [{ data, revision: 0 }] } });
+  assert.equal((await create(visit(1, { date: "01/12/2026" }))).status, 400);
+  assert.equal((await create(visit(1, { date: "01/12/2026", period: { label: "Semana", start: "2026-11-30", end: "2026-12-06" } }))).status, 200);
+  assert.equal((await create(visit(2))).status, 200);
+  const update = async (cookie, id, change, light = true) => {
+    const { body } = await call("operacao", { cookie, light });
+    const { data, revision } = body.visits.find((record) => record.data.id === id);
+    const response = await call("operacao", { cookie, light, data: { visits: [{ revision, data: { ...data, ...change } }] } });
+    return { ...response, data: response.body.visits?.find((record) => record.data.id === id)?.data };
+  };
+  await update(techCookie, 1, { status: "progress", checkedIn: true });
+  await update(techCookie, 2, { status: "progress", checkedIn: true });
+
+  // Texto livre que imita uma foto não pode corromper o JSON nem virar referência.
+  const note = `Citação "${jpeg}" e barra \\`;
+  const answers = (ids) => ids.flatMap((id) => checklist[id].map(([question]) => ({ question, answer: "Conforme" })));
+  const draft = { sentAt: "", temperature: "", coldNote: "", clean: "", stockIssue: "", lot: "", expiry: "", production: [],
+    evidenceCount: 0, photos: ["", "", ""], feedback: "", confirmation: { name: "", role: "", punctual: "", stayed: "", satisfied: "" },
+    checks: answers([5]).map((check, index) => index ? check : { ...check, answer: "Desvio", note, photo: jpeg, photos: [jpeg] }) };
+  const saved = await update(techCookie, 1, { modules: [{ id: 5 }], draft });
+  assert.equal(saved.status, 200);
+  const reference = "foto:" + createHash("sha256").update(jpeg).digest("hex");
+  assert.equal(saved.data.draft.checks[0].photo, reference);
+  assert.deepEqual(saved.data.draft.checks[0].photos, [reference]);
+  assert.equal(saved.data.draft.checks[0].note, note);
+  const stored = async (id) => (await sql.query("SELECT data FROM sabor_arte.visitas WHERE id = $1", [id])).rows[0].data;
+  assert.equal((await stored(1)).draft.checks[0].photo, jpeg);
+  // Um cliente antigo, sem o cabeçalho, continua com as imagens no próprio registro.
+  assert.equal((await call("operacao", { cookie: techCookie, light: false })).body.visits[0].data.draft.checks[0].photo, jpeg);
+  // A leitura em memória acompanha a linha mesmo sem nova revisão, e uma foto repetida não muda de referência.
+  await sql.query("UPDATE sabor_arte.visitas SET data = data || '{\"guidance\":\"direto\"}' WHERE id = 1");
+  assert.equal((await call("operacao", { cookie: techCookie })).body.visits[0].data.guidance, "direto");
+  assert.deepEqual((await call("fotos/1", { cookie: techCookie })).body, { fotos: { [reference]: jpeg } });
+  assert.equal((await call("fotos/1", { cookie: managerCookie })).status, 200);
+  assert.equal((await call("fotos/1", { cookie: otherCookie })).status, 404);
+  assert.equal((await call("fotos/1")).status, 401);
+  // A referência volta como foto na gravação seguinte. Uma desconhecida é recusada.
+  const next = { ...saved.data.draft, lot: "L1", expiry: "2027-01-01", photos: ["", reference, ""], evidenceCount: 1,
+    checks: [...saved.data.draft.checks, ...answers([2])] };
+  const modules = [...saved.data.modules, { id: 2 }];
+  assert.equal((await update(techCookie, 1, { modules, draft: { ...next, photos: ["", "foto:" + "0".repeat(64), ""] } })).status, 400);
+  assert.equal((await update(techCookie, 1, { modules, draft: next })).status, 200);
+  assert.equal((await stored(1)).draft.photos[1], jpeg);
+  assert.equal((await update(managerCookie, 1, { guidance: "Olhar o forno" })).status, 200);
+  assert.equal((await stored(1)).draft.checks[0].photo, jpeg);
+
+  // Nome corrigido durante a visita: a tela aberta ainda envia o nome antigo.
+  assert.equal((await call("pessoas", { cookie: managerCookie, data: { id: tech.id, action: "rename", name: "Nome Novo" } })).status, 200);
+  assert.equal((await update(techCookie, 1, { tech: tech.name, modules, draft: next })).status, 200);
+  assert.equal((await stored(1)).tech, "Nome Novo");
+
+  // Visita iniciada só muda de responsável quando o anterior foi desativado.
+  assert.equal((await update(managerCookie, 1, { tech: other.name })).status, 403);
+  const deactivated = await call("pessoas", { cookie: managerCookie, data: { id: tech.id, action: "deactivate" } });
+  assert.deepEqual(deactivated.body, { nameReserved: true });
+  assert.equal((await update(managerCookie, 1, { tech: "Ninguém" })).status, 400);
+  assert.equal((await update(managerCookie, 1, { tech: other.name })).status, 200);
+  assert.equal((await update(otherCookie, 1, { modules, draft: next })).status, 200);
+
+  // Pesquisa sem resposta: só depois do prazo um novo link substitui o anterior.
+  const report = { ...next, sentAt: clock, temperature: "-18" };
+  await sql.query("UPDATE sabor_arte.visitas SET data = data || $1 WHERE id = 2", [JSON.stringify({ status: "analysis", report })]);
+  const first = (await update(managerCookie, 2, { survey: { token: "novo" } })).data.survey;
+  assert.equal((await update(managerCookie, 2, { survey: { token: "outro" } })).status, 403);
+  clock = "2026-12-10T15:00:00.000Z";
+  assert.equal((await call("pesquisa", { data: { token: first.token } })).status, 404);
+  const second = (await update(managerCookie, 2, { survey: { token: "outro" } })).data.survey;
+  assert.notEqual(second.token, first.token);
+  assert.match(second.token, /^[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual((await call("pesquisa", { data: { token: second.token } })).body, { answered: false });
 });
 
 test("A conexão rejeita papel administrativo e parâmetros de TLS na URL", () => {
