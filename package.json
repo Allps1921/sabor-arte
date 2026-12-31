@@ -7,20 +7,31 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "format": "oxfmt"
+    "format": "oxfmt",
+    "start": "node --env-file-if-exists=.env.local server/index.mjs",
+    "seguranca": "node --test server/*.test.mjs",
+    "check": "tsc --noEmit",
+    "build:demo": "vite build --mode demo",
+    "test:mvp": "pnpm check && pnpm build && pnpm seguranca && node tests/mvp-browser.mjs"
   },
   "dependencies": {
+    "express": "^5.3.0",
+    "pg": "^8.23.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-rc.8",
+    "@electric-sql/pglite": "0.6.1",
+    "@tailwindcss/vite": "^4.0.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.0.0",
-    "tailwindcss": "^4.0.0",
-    "@tailwindcss/vite": "^4.0.0",
+    "cf": "1.0.0-rc.6",
     "oxfmt": "^0.76.0",
+    "playwright": "1.65.2",
+    "tailwindcss": "^4.0.0",
     "typescript": "^5.7.0",
     "vite": "^8.0.5"
   }

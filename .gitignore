@@ -9,3 +9,6 @@ dist/
 .openai/
 .agents/
 .figma/
+
+.cloudflare/
+.dev.vars*

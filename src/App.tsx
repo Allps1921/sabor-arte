@@ -1,4 +1,14 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, createContext, useContext, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
+import { ApiError, InviteForm, ManageTechnician, RenewLink, SetPassword, SignIn, demo, request, useOperation, type Operation } from "./operacao";
+import { Apresentacao, Cortina, Selo, apresentacaoVista, useQuadros, type Quadro } from "./quadros";
+import { currentPosition, formatCep, formatCnpj, stampPlace, useLocationGate } from "./local";
+import { DIAS_DE_VALIDADE, avisosDe, diasParaVencer, useAvisos } from "./avisos";
+import { useArrasteParaFechar } from "./arraste";
+import { DOCUMENTOS, Documento } from "./textos";
+import { Foto, FotosContext, criarFotos } from "./fotos";
+import { refazer } from "./reenvio";
+import { ThemeChoice, ThemeToggle } from "./tema";
+import defaultChecklist from "../shared/checklist.json";
 import logo from "./assets/sabor-e-arte-logo.png";
 
 type IconName =
@@ -44,8 +54,7 @@ type VisitReport = {
   evidenceCount: number;
   photos?: string[];
   feedback?: string;
-  satisfactionStars?: number;
-  checks?: { question: string; answer: string; note?: string; photo?: string }[];
+  checks?: { question: string; answer: string; note?: string; photo?: string; photos?: string[] }[];
   confirmation: { name: string; role: string; punctual: string; stayed: string; satisfied: string };
 };
 type ChecklistQuestion = [string, string];
@@ -58,54 +67,15 @@ const productionChecks = [
   "Vitrine abastecida e organizada",
 ];
 
-const fieldChecks: ChecklistConfig = {
-  1: [
-    ["As superfícies de contato estão limpas antes do uso?", "Observe bancadas, bandejas e utensílios. Procure restos de alimentos, gordura ou sujeira visível."],
-    ["Os produtos armazenados estão protegidos?", "Verifique se os recipientes estão fechados e se há embalagens abertas, rasgadas ou vazando."],
-    ["Os produtos abertos ou fracionados estão identificados?", "Confira se é possível ler o nome, a data de abertura ou fracionamento e a validade após a abertura."],
-    ["Os produtos inspecionados estão dentro da validade?", "Confira a data no rótulo de cada lote inspecionado e identifique produtos vencidos."],
-    ["O lote que vence primeiro é usado primeiro? (PVPS)", "Compare as datas dos lotes do mesmo produto e verifique qual está separado para uso."],
-    ["Entre lotes com a mesma validade, o que chegou primeiro é usado primeiro? (FIFO)", "Compare as datas de recebimento ou as etiquetas de entrada dos lotes."],
-  ],
-  2: [
-    ["A equipe higieniza as mãos antes de manipular alimentos?", "Observe o início da atividade e a retomada após tocar lixo, embalagens externas ou outros materiais sujos."],
-    ["A área de preparo separa produtos crus dos prontos?", "Observe bancadas, utensílios e recipientes. Verifique se há contato direto ou uso compartilhado sem higienização."],
-    ["O assamento segue a ficha técnica do produto?", "Compare o tempo e a temperatura registrados no ciclo observado com a ficha adotada pela unidade."],
-    ["O corte e a disposição nas telas seguem a ficha técnica?", "Compare uma bandeja preparada com o padrão de tamanho, corte e espaçamento do produto."],
-  ],
-  3: [
-    ["A fermentação segue o tempo indicado na ficha técnica?", "Compare os horários de início e fim com a orientação da ficha do produto."],
-    ["A vitrine protege os produtos prontos para consumo?", "Observe se as barreiras estão íntegras e se os utensílios de serviço estão limpos."],
-  ],
-  4: [
-    ["O técnico chegou no horário combinado?", "Peça ao responsável da loja para confirmar o horário de chegada."],
-    ["O técnico permaneceu até o fim do atendimento?", "Peça ao responsável para confirmar se o acompanhamento foi concluído."],
-    ["O atendimento resolveu o que a loja precisava?", "Peça ao responsável para avaliar o atendimento e indicar o que ficou pendente."],
-  ],
-};
-fieldChecks[5] = fieldChecks[1].slice(1);
-fieldChecks[1] = [
-  fieldChecks[1][0],
-  ["Os equipamentos estão íntegros e em condições de uso?", "Observe cabos, proteções e superfícies. Registre danos, vazamentos ou falhas identificadas."],
-];
-fieldChecks[3].push(
-  ["O preço exposto corresponde ao preço cadastrado?", "Compare a etiqueta da vitrine com o valor consultado no sistema da loja."],
-  ["O produto pronto corresponde ao padrão da ficha técnica?", "Compare a aparência, o acabamento e a integridade do produto com a referência adotada pela loja."],
+const fieldChecks: ChecklistConfig = Object.fromEntries(
+  Object.entries(defaultChecklist).map(([id, questions]) => [
+    id, questions.map(([question, guidance]): ChecklistQuestion => [question, guidance]),
+  ]),
 );
-fieldChecks[1].push(
-  ["Os equipamentos em comodato são utilizados de forma adequada?", "Verifique se o equipamento está sendo usado conforme orientação e sem adaptações ou sobrecarga."],
-  ["Existem produtos abertos e fora da embalagem original?", "Procure produtos sem proteção, identificação ou acondicionamento adequado."],
-  ["Existem produtos vencidos ou próximos do vencimento?", "Confira as datas dos produtos e sinalize os que precisam de ação imediata."],
-);
-fieldChecks[2].push(
-  ["A loja pratica produção diária no modelo D-1?", "Confirme se a produção do dia anterior é planejada e identificada para atender à demanda."],
-  ["O processo de produção segue procedimentos higiênicos e sanitários?", "Observe higiene das mãos, utensílios, superfícies, organização e prevenção de contaminação cruzada."],
-  ["Existem perdas de produto por erro de processo?", "Converse com a equipe e compare os registros de produção, descarte e desvios observados."],
-  ["Existem perdas por excesso de produção?", "Compare a quantidade produzida com a venda e os descartes do período observado."],
-);
-fieldChecks[3].push(
-  ["Os produtos estão dentro do padrão técnico e despertam o desejo de compra?", "Avalie aparência, acabamento, volume, exposição e integridade do produto pronto."],
-);
+const visitDateTime = new Intl.DateTimeFormat("pt-BR", {
+  dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo",
+});
+const dateTime = (timestamp: string) => visitDateTime.format(new Date(timestamp));
 
 const visitModules = [
   { id: 5, title: "Qualidade do produto", detail: "Confira a embalagem, a identificação e a validade antes de produzir." },
@@ -153,6 +123,8 @@ type Visit = {
   report?: VisitReport;
   modules?: { id: number; savedAt: string }[];
   draft?: VisitReport;
+  checklistSnapshot?: ChecklistConfig;
+  addenda?: { correctionId: number; moduleId: number; authorId: string; at: string; reason: string; report: VisitReport }[];
   checkedIn?: boolean;
   correction?: { visitId: number; moduleId: number; usedAt?: string };
   waitingReason?: string;
@@ -168,6 +140,16 @@ type Visit = {
     intervention?: { action: string; outcome: string };
   };
 };
+
+// Valores vigentes: o último adendo autorizado substitui o relatório original nos números.
+// A data continua a do envio, para a visita não mudar de período.
+function currentReport(visit: Visit): VisitReport | undefined {
+  const latest = visit.addenda?.slice(-1)[0]?.report;
+  return visit.report && latest ? { ...latest, sentAt: visit.report.sentAt } : visit.report;
+}
+const SURVEY_DAYS = 7;
+const surveyExpired = (survey: NonNullable<Visit["survey"]>) => !survey.stars
+  && !(Date.parse(survey.createdAt) >= Date.now() - SURVEY_DAYS * 86_400_000);
 
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const p: Record<IconName, React.ReactNode> = {
@@ -340,6 +322,7 @@ const clients = [
     status: "Em conformidade",
     contract: "Ativo",
     freezers: 3,
+    cep: "",
     geo: "-22.9056, -47.0608",
     loss: [5.8, 4.9, 4.2, 3.7, 3.1, 2.8],
   },
@@ -352,6 +335,7 @@ const clients = [
     status: "Visita em andamento",
     contract: "Ativo",
     freezers: 5,
+    cep: "",
     geo: "-22.9461, -47.1120",
     loss: [6.1, 6.8, 5.4, 4.8, 4.1, 3.9],
   },
@@ -364,6 +348,7 @@ const clients = [
     status: "Alerta crítico",
     contract: "Ativo",
     freezers: 4,
+    cep: "",
     geo: "-22.8243, -47.0779",
     loss: [3.2, 4.1, 5.8, 7.4, 6.9, 8.2],
   },
@@ -376,6 +361,7 @@ const clients = [
     status: "Pendente de análise",
     contract: "Renovação",
     freezers: 2,
+    cep: "",
     geo: "-22.9239, -47.0422",
     loss: [4.4, 3.9, 4.8, 6.2, 5.7, 6.4],
   },
@@ -388,6 +374,7 @@ const clients = [
     status: "Em conformidade",
     contract: "Ativo",
     freezers: 2,
+    cep: "",
     geo: "-22.8828, -47.0556",
     loss: [5.2, 4.7, 4.1, 3.8, 3.5, 3.0],
   },
@@ -536,17 +523,97 @@ if (EMPTY_MVP) {
   initialVisits.length = 0;
 }
 const columns = [
-  { id: "planned", title: "A fazer", color: "#81776d" },
-  { id: "progress", title: "Em andamento", color: "#c98c28" },
-  { id: "waiting", title: "Aguardando", color: "#3e77a6" },
-  { id: "analysis", title: "Em revisão", color: "#c65347" },
-  { id: "done", title: "Concluído", color: "#4d8a70" },
+  { id: "planned", title: "A fazer", color: "var(--stage-planned)" },
+  { id: "progress", title: "Em andamento", color: "var(--stage-progress)" },
+  { id: "waiting", title: "Aguardando", color: "var(--stage-waiting)" },
+  { id: "analysis", title: "Em revisão", color: "var(--stage-analysis)" },
+  { id: "done", title: "Concluído", color: "var(--stage-done)" },
 ];
 
 const StaffContext = createContext(staff);
+const ClientContext = createContext(clients);
+type OperationState = Operation<Visit, ChecklistConfig>;
+const localId = () => Array.from(crypto.getRandomValues(new Uint8Array(6))).reduce((id, byte) => id * 256 + byte, 1);
+type OperationChange = {
+  visits?: { data: Visit; revision: number }[];
+  checklist?: { data: ChecklistConfig; revision: number };
+  catalog?: { kind: "clientes" | "produtos"; data: unknown[]; revision: number };
+};
+
+function useHash() {
+  const [hash, setHash] = useState(() => window.location.hash);
+  useEffect(() => {
+    const update = () => setHash(window.location.hash);
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  return hash;
+}
+
+function RemoteSurvey({ token }: { token: string }) {
+  const [status, setStatus] = useState<"loading" | "open" | "answered" | "unavailable">("loading");
+  useEffect(() => {
+    let active = true;
+    request<{ answered: boolean }>("pesquisa", { token })
+      .then(({ answered }) => { if (active) setStatus(answered ? "answered" : "open"); })
+      .catch(() => { if (active) setStatus("unavailable"); });
+    return () => { active = false; };
+  }, [token]);
+  if (status === "loading" || status === "answered") return <main className="public-survey">
+    <div className="public-survey-card"><h1>{status === "loading" ? "Carregando pesquisa…" : "Avaliação registrada"}</h1></div>
+  </main>;
+  return <PublicSurvey available={status === "open"} onSubmit={async (stars, feedback, answers) => {
+    await request("pesquisa", { token, rating: { stars, feedback, answers } });
+  }} />;
+}
+
+function App() {
+  const hash = useHash();
+  const token = hash.startsWith("#pesquisa/") ? hash.slice("#pesquisa/".length) : "";
+  const invite = hash.startsWith("#convite=") ? hash.slice("#convite=".length) : "";
+  const auth = useOperation<Visit, ChecklistConfig>(!demo && !token && !invite);
+  // E-mail de quem acabou de criar a senha, só em memória, para adiantar o login.
+  const [newAccess, setNewAccess] = useState("");
+  if (!demo && invite) return <SetPassword key={invite} code={invite} onEnter={(email) => {
+    setNewAccess(email);
+    // Tira o código usado da barra e do histórico, sem recarregar a página.
+    window.history.replaceState(null, "", "/");
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }} />;
+  if (!demo && token) return <RemoteSurvey key={token} token={token} />;
+  if (!demo && !auth.operation) return <SignIn loading={auth.loading} busy={auth.busy} error={auth.error} onSubmit={auth.login} email={newAccess} />;
+  // A área de trabalho continua montada e oculta enquanto a sessão está bloqueada,
+  // para não perder o que ainda não foi confirmado. A chave pela pessoa recria a
+  // árvore quando outra conta entra.
+  return <>
+    {auth.locked && auth.operation && <SignIn loading={false} busy={auth.busy} error={auth.error} onSubmit={auth.login}
+      resume={{ name: auth.operation.person.name }} onDiscard={() => void auth.discard()} />}
+    <div className="contents" hidden={auth.locked} inert={auth.locked}>
+      <Workspace key={auth.operation?.person.id ?? "demo"} operation={auth.operation} token={token}
+        onUpdate={auth.setOperation} session={auth.session} onSessionLost={() => auth.expire()} onLogout={auth.logout}
+        authError={auth.locked ? "" : auth.error} />
+    </div>
+    {auth.entries > 0 && !auth.locked && <Cortina key={auth.entries} />}
+  </>;
+}
+
+// Na demonstração, as fotos ficam só em memória. O armazenamento do navegador
+// guarda a estrutura da visita, nunca a imagem da evidência.
+function withoutEvidence(visit: Visit): Visit {
+  const strip = (report?: VisitReport) => report && {
+    ...report,
+    photos: report.photos?.map(() => ""),
+    checks: report.checks?.map(({ photo: _photo, photos: _photos, ...check }) => check),
+  };
+  return {
+    ...visit, report: strip(visit.report), draft: strip(visit.draft),
+    addenda: visit.addenda?.map((entry) => ({ ...entry, report: strip(entry.report)! })),
+  };
+}
 
 function useDemoList<T>(key: string, initial: T[]) {
   const [items, setItems] = useState<T[]>(() => {
+    if (!demo) return initial;
     try {
       const saved = JSON.parse(localStorage.getItem(key) ?? "null");
       return Array.isArray(saved) ? saved : initial;
@@ -554,24 +621,117 @@ function useDemoList<T>(key: string, initial: T[]) {
       return initial;
     }
   });
-  useEffect(() => { localStorage.setItem(key, JSON.stringify(items)); }, [key, items]);
+  useEffect(() => { if (demo) localStorage.setItem(key, JSON.stringify(items)); }, [key, items]);
   return [items, setItems] as const;
 }
 
-function App() {
-  useState(() => {
-    ["sabor-e-arte.manager-profile", "sabor-e-arte.staff", "sabor-e-arte.visits", "sabor-e-arte.products"].forEach((key) => localStorage.removeItem(key));
-    return true;
-  });
-  const [managerProfiles, setManagerProfiles] = useDemoList("sabor-e-arte.manager-profile", [
-    { name: "", role: "" },
-  ]);
-  const manager = managerProfiles[0] ?? { name: "", role: "" };
+function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onSessionLost, onLogout, authError }: {
+  operation: OperationState | null;
+  token: string;
+  onUpdate: (data: OperationState | null) => void;
+  session: { current: number };
+  onSessionLost: () => void;
+  onLogout: () => void;
+  authError: string;
+}) {
+  const [managerProfiles, setManagerProfiles] = useDemoList("sabor-e-arte.manager-profile", [{ name: "", role: "" }]);
+  const manager = operation ? { name: operation.person.name, role: "Gestor" } : managerProfiles[0] ?? { name: "", role: "" };
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [currentHash, setCurrentHash] = useState(() => window.location.hash);
+  const [pending, setPending] = useState<"" | "save" | "refresh">("");
+  const saving = useRef(false);
+  const snapshotRequest = useRef(0);
+  // Horário da última leitura confirmada pelo servidor, exibido no painel.
+  const [photos] = useState(criarFotos);
+  const [lastSync, setLastSync] = useState(() => operation ? new Date().toISOString() : "");
+  const accept = (state: OperationState) => { onUpdate(state); setLastSync(new Date().toISOString()); };
+  const [saveError, setSaveError] = useState("");
+  const [retry, setRetry] = useState<{ change: OperationChange; key: string; message?: string; confirm?: () => void } | null>(null);
+  const [fieldConflict, setFieldConflict] = useState(false);
+  // Resolve true só quando o servidor devolve o estado gravado. A nova tentativa
+  // reutiliza a mesma chave de idempotência: se a primeira gravou, o servidor
+  // devolve a leitura atual sem gravar de novo.
+  async function persist(intended: OperationChange, retryKey?: string, message = "Alteração salva", confirm?: () => void): Promise<boolean> {
+    if (saving.current) return false;
+    const generation = session.current;
+    let change = intended;
+    let key = retryKey ?? crypto.randomUUID();
+    let rebased = false;
+    saving.current = true;
+    snapshotRequest.current++;
+    setPending("save");
+    setSaveError("");
+    setRetry(null);
+    try {
+      let state: OperationState | undefined;
+      while (!state) {
+        // Uma nova tentativa repete o mesmo corpo, porque a chave de idempotência é ligada a ele.
+        if (!retryKey && intended.visits) change = await photos.aliviar(change, operation?.visits.filter(({ data }) => change.visits?.some((entry) => entry.data.id === data.id)));
+        if (generation !== session.current) return false;
+        if (new TextEncoder().encode(JSON.stringify(change)).length > 12 * 1024 * 1024) {
+          setSaveError("O envio ultrapassa o limite. Remova fotos desta atividade e tente novamente.");
+          return false;
+        }
+        try {
+          state = await request<OperationState>("operacao", change, key);
+        } catch (failure) {
+          if (!(failure instanceof ApiError) || failure.status !== 409 || operation?.person.role !== "tech" || !intended.visits) throw failure;
+          const latest = await request<OperationState>("operacao");
+          if (generation !== session.current) return false;
+          const result = refazer(intended.visits, operation.visits, latest.visits, latest.person.name);
+          if (result.situacao === "conflito") { setFieldConflict(true); throw failure; }
+          accept(latest);
+          if (result.situacao === "ausente") throw new ApiError(409, "Esta visita não está mais na sua rota. Fale com a gestão.");
+          if (result.situacao === "pausada") throw new ApiError(409, "A gestão pausou esta visita. Suas respostas continuam nesta tela: salve de novo depois da retomada.");
+          if (result.situacao !== "pronta" || rebased) throw failure;
+          rebased = true;
+          change = { ...intended, visits: result.visits };
+          key = crypto.randomUUID();
+          retryKey = undefined;
+        }
+      }
+      if (generation !== session.current) return false;
+      // O que o próprio gestor moveu não volta como aviso.
+      const changed = new Set((change.visits ?? []).map((item) => item.data.id));
+      avisos.ignorar((state.visits ?? []).map((row) => row.data).filter((visit) => changed.has(visit.id)));
+      accept(state);
+      confirm?.();
+      notify(message);
+      return true;
+    } catch (failure) {
+      if (generation !== session.current) return false;
+      if (failure instanceof ApiError && failure.status === 401) {
+        setSaveError("A sessão expirou antes da confirmação. Depois de entrar, toque em Tentar novamente.");
+        setRetry({ change, key, message, confirm });
+        onSessionLost();
+      } else {
+        setSaveError(failure instanceof ApiError ? failure.message : "Sem confirmação do servidor. Verifique a conexão; os dados continuam nesta tela.");
+        if (failure instanceof ApiError && failure.status === 409) {
+          if (operation?.person.role !== "tech") {
+            try {
+              const updated = await request<OperationState>("operacao");
+              if (generation === session.current) accept(updated);
+            } catch { /* O aviso permite recarregar. */ }
+          }
+        } else if (!(failure instanceof ApiError) || failure.status >= 500) setRetry({ change, key, message, confirm });
+      }
+      return false;
+    } finally {
+      setPending("");
+      saving.current = false;
+    }
+  }
   const [settingsSection, setSettingsSection] = useState("overview");
-  const [people, setPeople] = useDemoList("sabor-e-arte.staff", staff);
-  const [checklistConfig, setChecklistConfig] = useState<ChecklistConfig>(() => {
+  const [demoPeople, setPeople] = useDemoList("sabor-e-arte.staff", staff);
+  const people = operation ? operation.people.map((person, index) => ({
+    id: index + 1, accountId: person.id, name: person.name, initial: person.name.slice(0, 2).toUpperCase(),
+    role: "Técnico", status: "Ativo", region: "", punctuality: 0, visits: 0,
+  })) : demoPeople;
+  const [demoClients, setDemoClients] = useDemoList("sabor-e-arte.clients", clients);
+  const [demoCatalog, setDemoCatalog] = useDemoList<string[]>("sabor-e-arte.products", demoProducts);
+  const clientRecords = operation ? (operation.catalog.clientes?.data ?? []) as typeof clients : demoClients;
+  const products = operation ? (operation.catalog.produtos?.data ?? []) as string[][] : demoCatalog;
+  const [demoChecklist, setDemoChecklist] = useState<ChecklistConfig>(() => {
+    if (!demo) return fieldChecks;
     try {
       const saved = JSON.parse(localStorage.getItem("sabor-e-arte.checklist-config") ?? "null");
       if (!saved || typeof saved !== "object") return fieldChecks;
@@ -584,8 +744,11 @@ function App() {
   });
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [kanbanTarget, setKanbanTarget] = useState<number | null>(null);
-  const [mode, setMode] = useState<"manager" | "tech">("manager");
+  const [mode, setMode] = useState<"manager" | "tech">(operation?.person.role ?? "manager");
   const [activeVisitId, setActiveVisitId] = useState<number | null>(null);
+  // Visita cujo envio o servidor acabou de confirmar, para mostrar o recibo nas rotas.
+  const [sentVisitId, setSentVisitId] = useState<number | null>(null);
+  const [techSection, setTechSection] = useState<TechSection>("rotas");
   const [active, setActive] = useState(() => {
     const page = window.location.hash.replace("#", "");
     return ["Dashboard", "Operações", "Clientes", "Equipe", "Produtos", "Relatórios"].includes(page)
@@ -595,7 +758,8 @@ function App() {
   const [period, setPeriod] = useState("Mês atual");
   const [region, setRegion] = useState("Todas as regiões");
   const [technician, setTechnician] = useState("Todos os técnicos");
-  const [visits, setVisits] = useState<Visit[]>(() => {
+  const [demoVisits, setDemoVisits] = useState<Visit[]>(() => {
+    if (!demo) return [];
     try {
       const saved = localStorage.getItem("sabor-e-arte.visits");
       const records: Visit[] = saved ? JSON.parse(saved) : initialVisits;
@@ -604,29 +768,87 @@ function App() {
       return initialVisits;
     }
   });
+  const visits = operation ? operation.visits.map(({ data }) => data) : demoVisits;
+  const checklistConfig = operation ? operation.checklist?.data ?? fieldChecks : demoChecklist;
+  function setVisits(update: SetStateAction<Visit[]>, message?: string, confirm?: () => void): Promise<boolean> {
+    if (!operation) { setDemoVisits(update); if (message) notify(message); confirm?.(); return Promise.resolve(true); }
+    const current = new Map(operation.visits.map((record) => [record.data.id, record]));
+    const changes = (typeof update === "function" ? update(visits) : update)
+      .filter((data) => current.get(data.id)?.data !== data)
+      .map((data) => ({ data, revision: current.get(data.id)?.revision ?? 0 }));
+    return changes.length ? persist({ visits: changes }, undefined, message, confirm) : Promise.resolve(false);
+  }
+  function setChecklistConfig(data: ChecklistConfig): Promise<boolean> {
+    if (!operation) { setDemoChecklist(data); notify("Perguntas do checklist atualizadas"); return Promise.resolve(true); }
+    return persist({ checklist: { data, revision: operation.checklist?.revision ?? 0 } }, undefined, "Perguntas do checklist atualizadas");
+  }
+  // A leitura silenciosa (ao voltar para a aba) não bloqueia a tela nem mostra erro:
+  // só traz o que outra pessoa gravou. A leitura manual mostra o resultado.
+  async function refresh(silent = false, background = false) {
+    if (!operation || saving.current || (silent && (pending || operation.person.role === "tech"))) return;
+    const requestId = ++snapshotRequest.current;
+    const generation = session.current;
+    if (!silent) { setPending("refresh"); setSaveError(""); }
+    try {
+      const state = await request<OperationState>("operacao", undefined, undefined, background);
+      if (generation !== session.current || requestId !== snapshotRequest.current) return;
+      accept(state);
+      if (!silent) notify("Dados atualizados");
+    } catch (failure) {
+      if (generation !== session.current || requestId !== snapshotRequest.current) return;
+      if (failure instanceof ApiError && failure.status === 401) onSessionLost();
+      else if (!silent) setSaveError("Não foi possível atualizar a operação. Verifique a conexão e tente novamente.");
+    } finally { if (!silent) setPending((value) => value === "refresh" ? "" : value); }
+  }
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  useEffect(() => {
+    if (!operation) return;
+    const onVisible = () => { if (document.visibilityState === "visible") void refreshRef.current(true); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [!!operation]);
+  function saveClients(update: SetStateAction<typeof clients>, message = "Cliente cadastrado", confirm?: () => void): Promise<boolean> {
+    const data = typeof update === "function" ? update(clientRecords) : update;
+    if (!operation) { setDemoClients(data); notify(message); confirm?.(); return Promise.resolve(true); }
+    return persist({ catalog: { kind: "clientes", data, revision: operation.catalog.clientes?.revision ?? 0 } }, undefined, message, confirm);
+  }
+  function saveProducts(update: SetStateAction<string[][]>, message = "Ficha técnica cadastrada"): Promise<boolean> {
+    const data = typeof update === "function" ? update(products) : update;
+    if (!operation) { setDemoCatalog(data); notify(message); return Promise.resolve(true); }
+    return persist({ catalog: { kind: "produtos", data, revision: operation.catalog.produtos?.revision ?? 0 } }, undefined, message);
+  }
   const [alertOnly, setAlertOnly] = useState(false);
   const [menu, setMenu] = useState(false);
+  const closeMenu = useCallback(() => setMenu(false), []);
   const [toast, setToast] = useState("");
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notify = (s: string) => {
     setToast(s);
-    setTimeout(() => setToast(""), 2600);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(""), 3200);
   };
   useEffect(() => {
     if (window.location.hash.startsWith("#pesquisa/")) return;
     window.history.replaceState(null, "", `#${active}`);
   }, [active]);
-  useEffect(() => {
-    const updateHash = () => setCurrentHash(window.location.hash);
-    window.addEventListener("hashchange", updateHash);
-    return () => window.removeEventListener("hashchange", updateHash);
-  }, []);
-  useEffect(() => {
-    localStorage.setItem("sabor-e-arte.visits", JSON.stringify(visits));
-  }, [visits]);
-  useEffect(() => {
-    localStorage.setItem("sabor-e-arte.checklist-config", JSON.stringify(checklistConfig));
-  }, [checklistConfig]);
-  const publicSurveyToken = currentHash.startsWith("#pesquisa/") ? currentHash.slice("#pesquisa/".length) : "";
+  useEffect(() => { if (demo) localStorage.setItem("sabor-e-arte.visits", JSON.stringify(demoVisits.map(withoutEvidence))); }, [demoVisits]);
+  useEffect(() => { if (demo) localStorage.setItem("sabor-e-arte.checklist-config", JSON.stringify(demoChecklist)); }, [demoChecklist]);
+  const avisos = useAvisos(visits, operation?.person.role === "manager",
+    (id) => visitModules.find((module) => module.id === id)?.title ?? "atividade",
+    (idle) => { if (!pending && !retry) void refresh(true, idle); }, notify);
+  const operationStatus = <>
+    {pending && <div className="toast" role="status">{pending === "refresh" ? "Atualizando dados do servidor…" : "Salvando no servidor…"}</div>}
+    {(saveError || authError) && <div className="operation-error" role="alert">
+      <p>{saveError || authError}</p>
+      {retry && <button className="secondary" onClick={() => void persist(retry.change, retry.key, retry.message, retry.confirm)}>Tentar novamente</button>}
+      {fieldConflict
+        ? <button className="secondary" onClick={() => {
+            if (window.confirm("Descartar a edição local e carregar a versão mais recente?")) window.location.reload();
+          }}>Recarregar versão do servidor</button>
+        : <button className="secondary" onClick={() => { setSaveError(""); setRetry(null); }}>Fechar</button>}
+    </div>}
+  </>;
   if (publicSurveyToken) {
     const surveyVisit = visits.find((visit) => visit.survey?.token === publicSurveyToken);
     return <PublicSurvey visit={surveyVisit} onSubmit={(stars, feedback, answers) => {
@@ -645,27 +867,31 @@ function App() {
     setKanbanTarget(visit.id);
     setActive("Operações");
   };
-  const activeVisit = visits.find((record) => record.id === activeVisitId)
-    ?? visits.find((record) => record.checkedIn && !record.report);
+  const activeVisit = visits.find((record) => record.id === activeVisitId);
   if (mode === "tech")
-    return (
-              <TechnicianApp
+    return <FotosContext.Provider value={photos}><div className="tech-status">{operationStatus}</div><div inert={!!pending || !!retry || fieldConflict}>
+      <ClientContext.Provider value={clientRecords}>
+      <TechnicianApp
+        personId={operation?.person.id ?? "demonstracao"}
+        sentVisitId={sentVisitId}
+        section={techSection}
+        setSection={setTechSection}
         key={activeVisit?.id ?? "routes"}
         visits={visits}
         people={people}
         visit={activeVisit}
-        openVisit={(record) => setActiveVisitId(record.id)}
-        returnToRoutes={() => setActiveVisitId(null)}
-        onExit={() => setMode("manager")}
+        openVisit={(record) => { setSentVisitId(null); setActiveVisitId(record.id); }}
+        returnToRoutes={(sent) => { setSentVisitId(sent ? activeVisitId : null); setActiveVisitId(null); window.scrollTo(0, 0); }}
+        onExit={operation?.person.role === "tech" ? onLogout : () => setMode("manager")}
+        exitLabel={operation?.person.role === "tech" ? "Sair" : "Painel do gestor"}
+        onRefresh={operation ? () => void refresh() : undefined}
+        remote={!!operation}
         notify={notify}
-        checklistConfig={checklistConfig}
+        checklistConfig={activeVisit?.checklistSnapshot ?? checklistConfig}
         toast={toast}
-        onOccurrence={(record) => {
-          setVisits((current) => [...current, record]);
-          notify("Ocorrência registrada no quadro de operações");
-        }}
-        updateVisit={(patch, followUp, correctionId) => {
-          setVisits((current) => {
+        onOccurrence={(record, message = "Ocorrência registrada no quadro de operações", confirm) =>
+          setVisits((current) => [...current, record], message, confirm)}
+        updateVisit={(patch, followUp, correctionId, message, confirm) => setVisits((current) => {
             if (correctionId && !current.some((record) => record.id === correctionId && record.status === "done" && record.correction?.visitId === activeVisit?.id && !record.correction?.usedAt)) return current;
             const updated = current.map((v) => {
               if (v.id === activeVisit?.id) return { ...v, ...patch };
@@ -679,15 +905,24 @@ function App() {
             return updated.map((record) => record.id === existing.id ? {
               ...record, need: followUp.need, occurrence: followUp.occurrence, status: "analysis",
             } : record);
-          });
-        }}
+          }, message, confirm)}
       />
-    );
+      </ClientContext.Provider>
+    </div></FotosContext.Provider>;
   const alerts = visits.filter((visit) => visit.status !== "done" && (visit.alert || visit.need));
+  // Regiões vêm do cadastro da equipe. No cadastro de acesso atual não há região,
+  // então o filtro só aparece quando houver valores reais para escolher.
+  const regions = [...new Set(people.map((person) => person.region).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const regionFilter = regions.includes(region) ? region : "Todas as regiões";
+  const technicianFilter = people.some((person) => person.name === technician) ? technician : "Todos os técnicos";
   return (
+    <FotosContext.Provider value={photos}>
     <StaffContext.Provider value={people}>
-    <div className="app">
-      <Sidebar active={active} onChange={(page) => { setKanbanTarget(null); setActive(page); }} open={menu} close={() => setMenu(false)} manager={manager} onSettings={(section) => {
+    <ClientContext.Provider value={clientRecords}>
+    {operationStatus}
+    <div className="app" inert={!!pending || !!retry}>
+      <Sidebar active={active} onChange={(page) => { setKanbanTarget(null); setActive(page); }} open={menu} close={closeMenu} manager={manager}
+        remote={!!operation} lastSync={lastSync} onSettings={(section) => {
         setMenu(false);
         setSettingsSection(section);
         setSettingsOpen(true);
@@ -695,7 +930,7 @@ function App() {
       {menu && <div className="scrim" onClick={() => setMenu(false)} />}
       <main className="manager-main">
         <header className="topbar">
-          <button className="mobile-menu" onClick={() => setMenu(true)}>
+          <button type="button" className="mobile-menu" onClick={() => setMenu(true)} aria-label="Abrir menu" aria-expanded={menu} aria-controls="manager-sidebar">
             <Icon name="menu" />
           </button>
           <div className="context-title">
@@ -705,25 +940,23 @@ function App() {
           {active === "Dashboard" && <div className="global-filters">
             <label>
               <small>PERÍODO</small>
-              <select value={period} onChange={(e) => setPeriod(e.target.value)}>
+              <select className="period-select" value={period} onChange={(e) => setPeriod(e.target.value)}>
                 <option>Esta semana</option>
                 <option>Quinzena atual</option>
                 <option>Mês atual</option>
-                <option>Comparativo entre meses</option>
+                <option>Mês anterior</option>
               </select>
             </label>
-            <label>
+            {regions.length > 0 && <label>
               <small>REGIÃO</small>
-              <select value={region} onChange={(e) => setRegion(e.target.value)}>
+              <select value={regionFilter} onChange={(e) => setRegion(e.target.value)}>
                 <option>Todas as regiões</option>
-                <option>Campinas Norte</option>
-                <option>Campinas Sul</option>
-                <option>Campinas Centro</option>
+                {regions.map((name) => <option key={name}>{name}</option>)}
               </select>
-            </label>
+            </label>}
             <label>
               <small>TÉCNICO</small>
-              <select value={technician} onChange={(e) => setTechnician(e.target.value)}>
+              <select value={technicianFilter} onChange={(e) => setTechnician(e.target.value)}>
                 <option>Todos os técnicos</option>
                 {people.map((s) => (
                   <option key={s.id}>{s.name}</option>
@@ -734,18 +967,22 @@ function App() {
           <button
             type="button"
             className={`notify ${notificationsOpen ? "is-open" : ""}`}
-            aria-label={`Notificações (${alerts.length})`}
+            aria-label={`Notificações (${alerts.length + avisos.unread.length})`}
             aria-haspopup="dialog"
             aria-expanded={notificationsOpen}
             onClick={() => setNotificationsOpen((open) => !open)}
           >
             <Icon name="bell" />
-            {!!alerts.length && <i>{alerts.length}</i>}
+            {!!(alerts.length + avisos.unread.length) && <i>{alerts.length + avisos.unread.length}</i>}
           </button>
-          <button className="mode-switch" onClick={() => setMode("tech")}>
+          <ThemeToggle className="topbar-theme" />
+          {operation ? <>
+            <button type="button" className="mode-switch" onClick={() => void refresh()}>Atualizar</button>
+            <button type="button" className="mode-switch" onClick={onLogout}>Sair</button>
+          </> : <button className="mode-switch" onClick={() => setMode("tech")}>
             <Icon name="phone" />
             PWA do técnico
-          </button>
+          </button>}
         </header>
         <section className="workspace" data-page={active}>
           {active === "Dashboard" && (
@@ -754,14 +991,14 @@ function App() {
                 openVisit={openInKanban}
                 goReports={() => setActive("Relatórios")}
               period={period}
-              region={region}
-              technician={technician}
+              region={regionFilter}
+              technician={technicianFilter}
               goAlerts={goAlerts}
               goOps={() => setActive("Operações")}
             />
           )}
-          {active === "Clientes" && <Clients notify={notify} />}
-          {active === "Equipe" && <Team visits={visits} openVisit={openInKanban} savePerson={(person, previous) => {
+          {active === "Clientes" && <Clients visits={visits} clientRecords={clientRecords} setClientRecords={saveClients} />}
+          {active === "Equipe" && <Team editable={!operation} onPeopleChanged={() => void refresh(true)} visits={visits} openVisit={openInKanban} savePerson={(person, previous) => {
             setPeople((current) => previous ? current.map((item) => item.id === person.id ? person : item) : [...current, person]);
             if (previous && previous.name !== person.name) {
               setVisits((current) => current.map((visit) => visit.tech === previous.name ? { ...visit, tech: person.name } : visit));
@@ -780,10 +1017,10 @@ function App() {
             />
           )}
           {active === "Relatórios" && <Reports visits={visits} notify={notify} />}
-          {active === "Produtos" && <Products notify={notify} />}
+          {active === "Produtos" && <Products products={products} setProducts={saveProducts} />}
         </section>
       </main>
-      {settingsOpen && <Modal key={settingsSection} blurBackdrop title={settingsSection === "overview" ? "Gerenciamento" : settingsSection === "profile" ? "Editar perfil" : settingsSection} close={() => setSettingsOpen(false)}>
+      {settingsOpen && <Modal key={settingsSection} blurBackdrop title={settingsSection === "overview" ? "Gerenciamento" : settingsSection === "profile" ? "Editar perfil" : settingsSection === "appearance" ? "Aparência" : settingsSection} close={() => setSettingsOpen(false)}>
         {settingsSection === "overview" ? (
           <div className="manager-settings">
             <section>
@@ -806,8 +1043,12 @@ function App() {
               </div>
             </section>
           </div>
-        ) : settingsSection === "checklist" ? <ChecklistSettings config={checklistConfig} save={(config) => { setChecklistConfig(config); setSettingsOpen(false); notify("Perguntas do checklist atualizadas"); }} />
-        : settingsSection === "profile" ? <form onSubmit={(event) => {
+        ) : settingsSection === "appearance" ? <div className="manager-settings">
+          <p>Escolha o tema deste navegador. Em “Sistema”, a interface acompanha a configuração do dispositivo.</p>
+          <ThemeChoice />
+        </div> : settingsSection === "checklist" ? <ChecklistSettings config={checklistConfig} close={() => setSettingsOpen(false)}
+          save={async (config) => { if (await setChecklistConfig(config)) setSettingsOpen(false); }} />
+        : settingsSection === "profile" && operation ? <p>Perfil vinculado ao cadastro de acesso.</p> : settingsSection === "profile" ? <form onSubmit={(event) => {
           event.preventDefault();
           const fields = new FormData(event.currentTarget);
           const name = String(fields.get("name") ?? "").trim();
@@ -819,20 +1060,18 @@ function App() {
         }}>
           <p className="mb-4">Edite o nome e o cargo exibidos no painel deste navegador.</p>
           <div className="form-grid">
-            <label className="full">Nome<input name="name" defaultValue={manager.name} required pattern=".*\\S.*" maxLength={80} /></label>
-            <label className="full">Cargo<input name="role" defaultValue={manager.role} required pattern=".*\\S.*" maxLength={80} /></label>
+            <label className="full">Nome<input name="name" defaultValue={manager.name} required pattern=".*\S.*" maxLength={80} /></label>
+            <label className="full">Cargo<input name="role" defaultValue={manager.role} required pattern=".*\S.*" maxLength={80} /></label>
           </div>
           <div className="modal-actions">
             <button type="button" onClick={() => setSettingsOpen(false)}>Cancelar</button>
             <button className="primary" type="submit">Salvar perfil</button>
           </div>
         </form> : (
-          <section className="manager-settings">
-            <p>Em construção. O documento será disponibilizado após revisão e aprovação pela Sabor e Arte.</p>
-          </section>
+          <Documento nome={settingsSection} />
         )}
       </Modal>}
-      {notificationsOpen && <Modal title="Notificações" close={() => setNotificationsOpen(false)}>
+      {notificationsOpen && <Modal title="Notificações" close={() => { avisos.markRead(); setNotificationsOpen(false); }}>
         <div className="notification-panel">
           <p className="notification-intro">Acompanhe alertas e solicitações que precisam de atenção no quadro de operações.</p>
           {alerts.length ? <ul className="notification-list">{alerts.map((visit) => (
@@ -841,6 +1080,19 @@ function App() {
               <span><b>{visit.occurrence?.title ?? visit.client}</b><small>{visit.alert ?? visit.need}</small><em>Abrir no Kanban →</em></span>
             </button></li>
           ))}</ul> : <div className="notification-empty"><Icon name="check" /><b>Tudo em dia</b><span>Nenhuma pendência aberta no momento.</span></div>}
+          {avisos.permission === "default" && <button type="button" className="secondary" onClick={() => void avisos.askPermission()}>Ativar avisos do navegador</button>}
+          {!!avisos.list.length && <>
+            <h3>Atividade recente</h3>
+            <ul className="notification-list">{avisos.list.slice(0, 30).map((aviso) => {
+              const visit = visits.find((item) => item.id === aviso.visitId);
+              return <li key={aviso.key} data-unread={avisos.unread.includes(aviso.key)}>
+                <button type="button" className="secondary" onClick={() => { avisos.markRead(); if (visit) openInKanban(visit); }}>
+                  <span className="notification-dot" aria-hidden="true"><Icon name={aviso.urgente ? "alert" : "bell"} /></span>
+                  <span><b>{aviso.title}</b><small>{aviso.text}</small><em>{new Date(aviso.at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" })}</em></span>
+                </button>
+              </li>;
+            })}</ul>
+          </>}
         </div>
       </Modal>}
       {toast && (
@@ -850,7 +1102,9 @@ function App() {
         </div>
       )}
     </div>
+    </ClientContext.Provider>
     </StaffContext.Provider>
+    </FotosContext.Provider>
   );
 }
 
@@ -864,7 +1118,13 @@ const clientSurveyQuestions = [
   ["Você ficou satisfeito com o atendimento técnico?", "Satisfação geral"],
 ] as const;
 
-function PublicSurvey({ visit, onSubmit }: { visit: Visit | undefined; onSubmit: (stars: number, feedback: string, answers: Record<string, string>) => void }) {
+function PublicSurvey({ visit, available, onSubmit }: {
+  visit?: Visit;
+  available?: boolean;
+  onSubmit: (stars: number, feedback: string, answers: Record<string, string>) => void | Promise<void>;
+}) {
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
   const [stars, setStars] = useState(visit?.survey?.stars ?? 0);
   const [feedback, setFeedback] = useState(visit?.survey?.feedback ?? "");
   const [answers, setAnswers] = useState<Record<string, string>>(visit?.survey?.answers ?? {});
@@ -877,12 +1137,12 @@ function PublicSurvey({ visit, onSubmit }: { visit: Visit | undefined; onSubmit:
     const ratio = Math.max(0, Math.min(1, (clientX - box.left) / box.width));
     setStars(Math.round(ratio * 10) / 2);
   };
-  if (!visit?.survey) return <main className="public-survey public-survey-error"><div className="public-survey-card"><span className="public-survey-brand">SABOR E ARTE · +GESTÃO</span><h1>Pesquisa indisponível</h1><p>Este link não foi encontrado ou já não está disponível.</p></div></main>;
+  if (!available && !visit?.survey) return <main className="public-survey public-survey-error"><div className="public-survey-card"><span className="public-survey-brand">SABOR E ARTE · +GESTÃO</span><h1>Pesquisa indisponível</h1><p>Este link não foi encontrado ou já não está disponível.</p></div></main>;
   if (sent) return <main className="public-survey"><div className="public-survey-card public-survey-success"><span className="public-survey-check"><Icon name="check" /></span><h1>Obrigado pela sua avaliação</h1><p>Seu feedback foi registrado e será analisado pela equipe Sabor e Arte.</p></div></main>;
   return <main className="public-survey"><div className="public-survey-card">
     <span className="public-survey-brand">SABOR E ARTE · +GESTÃO</span>
     <h1>Como foi o atendimento?</h1>
-    <p className="public-survey-lead">Avalie a visita técnica realizada em <b>{visit.client}</b>.</p>
+    <p className="public-survey-lead">{visit ? <>Avalie a visita técnica realizada em <b>{visit.client}</b>.</> : "Avalie o atendimento da visita técnica."}</p>
     {questionIndex < clientSurveyQuestions.length ? <section className="public-survey-questions" aria-label="Pergunta sobre a visita">
       <div className="public-survey-progress"><span>Pergunta {questionIndex + 1} de {clientSurveyQuestions.length}</span><i><em style={{ width: `${((questionIndex + 1) / clientSurveyQuestions.length) * 100}%` }} /></i></div>
       {(() => { const [question, label] = clientSurveyQuestions[questionIndex]; return <fieldset>
@@ -904,8 +1164,14 @@ function PublicSurvey({ visit, onSubmit }: { visit: Visit | undefined; onSubmit:
     </div>
     <small className="public-survey-score">{stars ? `${stars} ${stars === 1 ? "estrela" : "estrelas"}` : "Toque nas estrelas para avaliar"}</small>
     <label className="public-survey-label" htmlFor="survey-feedback">Conte um pouco mais <span>(opcional)</span></label>
-    <textarea id="survey-feedback" value={feedback} onChange={(event) => setFeedback(event.target.value)} placeholder="Compartilhe sua percepção sobre o atendimento..." />
-    <button className="primary public-survey-submit" disabled={!stars || Object.keys(answers).length < clientSurveyQuestions.length} onClick={() => { onSubmit(stars, feedback.trim(), answers); setSent(true); }}>Enviar avaliação</button></>}
+    <textarea id="survey-feedback" value={feedback} maxLength={2000} onChange={(event) => setFeedback(event.target.value)} placeholder="Compartilhe sua percepção sobre o atendimento..." />
+    <button className="primary public-survey-submit" disabled={sending || !stars || Object.keys(answers).length < clientSurveyQuestions.length} onClick={async () => {
+      setSending(true);
+      setError("");
+      try { await onSubmit(stars, feedback.trim(), answers); setSent(true); }
+      catch { setError("Não foi possível confirmar o envio. Tente novamente."); }
+      finally { setSending(false); }
+    }}>{sending ? "Enviando…" : "Enviar avaliação"}</button>{error && <p role="alert">{error}</p>}</>}
   </div></main>;
 }
 
@@ -916,6 +1182,8 @@ function Sidebar({
   onChange,
   open,
   close,
+  remote,
+  lastSync,
 }: {
   manager: { name: string; role: string };
   onSettings: (section: string) => void;
@@ -923,8 +1191,19 @@ function Sidebar({
   onChange: (s: string) => void;
   open: boolean;
   close: () => void;
+  remote: boolean;
+  lastSync: string;
 }) {
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+  const online = useOnline();
+  useEffect(() => {
+    if (!open) return;
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [open, close]);
+  const panel = useRef<HTMLElement>(null);
+  useArrasteParaFechar(panel, open, close);
   const settingsAnchor = useRef<HTMLDivElement>(null);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -953,8 +1232,8 @@ function Sidebar({
     ["Relatórios", "report"],
   ];
   return (
-    <aside className={`sidebar ${open ? "open" : ""}`}>
-      <button className="side-close" onClick={close}>
+    <aside ref={panel} id="manager-sidebar" className={`sidebar ${open ? "open" : ""}`} aria-label="Menu do gestor">
+      <button type="button" className="side-close" onClick={close} aria-label="Fechar menu">
         <Icon name="close" />
       </button>
       <div className="brand">
@@ -964,8 +1243,10 @@ function Sidebar({
       <nav>
         {items.map(([l, i, b]) => (
           <button
+            type="button"
             key={l}
             className={active === l ? "active" : ""}
+            aria-current={active === l ? "page" : undefined}
             onClick={() => {
               onChange(l);
               close();
@@ -977,11 +1258,11 @@ function Sidebar({
           </button>
         ))}
       </nav>
-      <div className="side-status">
+      <div className="side-status" role="status" data-offline={remote && !online}>
         <span>
-          <i></i>Operação online
+          <i></i>{!remote ? "Demonstração local" : online ? "Conectado ao servidor" : "Sem conexão"}
         </span>
-        <small>Última atualização agora</small>
+        <small>{remote && lastSync ? `Dados lidos às ${new Date(lastSync).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" })}` : "Dados salvos neste navegador"}</small>
       </div>
       <div className="manager-settings-anchor" ref={settingsAnchor}>
       <button className="user" ref={settingsTrigger} type="button" onClick={() => setSettingsMenuOpen(!settingsMenuOpen)} aria-label="Configurações do gestor" aria-expanded={settingsMenuOpen} aria-controls="manager-settings-options">
@@ -995,6 +1276,7 @@ function Sidebar({
       <div id="manager-settings-options" data-origin="bottom-center" className={`manager-settings-menu t-dropdown ${settingsMenuOpen ? "is-open" : ""}`} inert={!settingsMenuOpen}>
         {[
           ["profile", "Editar perfil"],
+          ["appearance", "Aparência"],
           ["checklist", "Perguntas do checklist"],
           ["Política de privacidade", "Política de privacidade"],
           ["Termos de uso", "Termos de uso"],
@@ -1012,22 +1294,16 @@ function Sidebar({
 }
 
 function Head({
-  kicker,
   title,
-  text,
   children,
 }: {
-  kicker: string;
   title: string;
-  text: string;
   children?: React.ReactNode;
 }) {
   return (
     <div className="page-head">
       <div>
-        <span>{kicker}</span>
         <h1>{title}</h1>
-        <p>{text}</p>
       </div>
       {children && <div className="head-actions">{children}</div>}
     </div>
@@ -1054,175 +1330,130 @@ function Dashboard({
   goOps: () => void;
 }) {
   const staff = useContext(StaffContext);
+  const today = fieldDate(new Date());
+  const recent = new Date(`${today}T12:00:00Z`);
+  recent.setUTCDate(0);
+  const periodDate = period === "Mês anterior" ? recent.toISOString().slice(0, 10) : today;
+  const selectedPeriod = visitPeriod(periodDate, period === "Esta semana" ? "Semana" : period === "Quinzena atual" ? "Quinzena" : "Mês");
   const operation = visits.filter((visit) =>
     (technician === "Todos os técnicos" || technician === visit.tech) &&
     (region === "Todas as regiões" || staff.some((person) => person.name === visit.tech && person.region === region)),
   );
-  const answeredChecks = operation.flatMap((visit) => visit.report?.checks ?? []);
-  const conformingChecks = answeredChecks.filter((check) => check.answer === "Conforme").length;
-  const qaRate = answeredChecks.length ? Math.round((conformingChecks / answeredChecks.length) * 100) : 0;
-  const processLosses = answeredChecks.filter((check) => /erro de processo/i.test(check.question) && check.answer === "Desvio").length;
-  const excessLosses = answeredChecks.filter((check) => /excesso de produção/i.test(check.question) && check.answer === "Desvio").length;
-  const surveyResponses = operation.filter((visit) => visit.survey?.stars);
-  const averageSatisfaction = surveyResponses.length ? surveyResponses.reduce((sum, visit) => sum + (visit.survey?.stars ?? 0) * 2, 0) / surveyResponses.length : 0;
+  const scheduled = operation.filter((visit) => !visit.occurrence);
+  const todayVisits = scheduled.filter((visit) => {
+    const day = scheduledDay(visit.date, today);
+    return visit.period ? visit.period.start <= today && today <= visit.period.end : day === today;
+  }).sort((a, b) => a.time.localeCompare(b.time));
+  const inPeriod = (date: string) => date >= selectedPeriod.start && date <= selectedPeriod.end;
+  const scheduledInPeriod = scheduled.filter((visit) => visit.period
+    ? visit.period.start <= selectedPeriod.end && visit.period.end >= selectedPeriod.start
+    : inPeriod(scheduledDay(visit.date, today)));
+  const completed = scheduledInPeriod.filter((visit) => visit.report || visit.status === "done");
+  const reportsInPeriod = scheduled.filter((visit) => visit.report && inPeriod(fieldDate(visit.report.sentAt)));
+  const checks = reportsInPeriod.flatMap((visit) => currentReport(visit)?.checks ?? [])
+    .filter(({ answer }) => answer === "Conforme" || answer === "Desvio");
+  const surveys = reportsInPeriod.flatMap(({ survey }) => survey?.stars ? [survey.stars] : []);
+  const deviations = checks.filter(({ answer }) => answer === "Desvio");
+  const pending = operation.filter((visit) => visit.status !== "done" && (visit.alert || visit.need));
+  const percent = (part: number, total: number) => total
+    ? `${new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 1 }).format(part / total)}`
+    : "—";
+  const stageTitle = (visit: Visit) => columns.find((column) => column.id === visit.status)?.title ?? visit.status;
+  const late = avisosDe(operation, new Date(), () => "").filter((item) => item.urgente);
+  const byId = new Map(operation.map((visit) => [visit.id, visit]));
+  const review = operation.filter((visit) => visit.status === "analysis");
+  const todayStatuses = [
+    { label: "Visitas hoje", count: todayVisits.length, tone: "blue", action: goOps },
+    { label: "Em andamento", count: scheduled.filter((visit) => visit.status === "progress" && !visit.report).length, tone: "gold", action: goOps },
+    { label: "Para aprovar", count: review.length, tone: "green", action: goOps },
+    { label: "Atrasadas", count: late.filter((item) => item.urgente === "atraso").length, tone: "red", action: goOps },
+  ];
+  // O que pede ação, do mais urgente ao menos urgente.
+  const attention = [
+    ...late.map((item) => ({ key: item.key, visit: byId.get(item.visitId)!, tone: "red", title: item.title, text: item.text, order: item.urgente === "validade" ? 0 : 1 })),
+    ...review.map((visit) => {
+      const found = currentReport(visit)?.checks?.filter((check) => check.answer === "Desvio").length ?? 0;
+      return { key: `${visit.id}:revisao`, visit, tone: found ? "gold" : "green", title: `Aprovar: ${visit.client}`,
+        text: `${visit.tech}${found ? ` · ${found} ${found === 1 ? "desvio" : "desvios"}` : " · sem desvios"}`, order: found ? 2 : 4 };
+    }),
+    ...pending.filter((visit) => visit.status !== "analysis").map((visit) => ({ key: `${visit.id}:pendencia`, visit, tone: "gold",
+      title: visit.occurrence?.title ?? visit.client, text: visit.alert ?? visit.need ?? "", order: 3 })),
+  ].sort((a, b) => a.order - b.order);
+  const occurrences = operation.filter((visit) => visit.occurrence && visit.status !== "done").length;
+  const now = new Date();
+  const weekday = now.toLocaleDateString("pt-BR", { weekday: "long", timeZone: "America/Sao_Paulo" });
+  const dayLabel = now.toLocaleDateString("pt-BR", { day: "numeric", month: "long", timeZone: "America/Sao_Paulo" });
+  const lossChecked = reportsInPeriod.filter((visit) => currentReport(visit)?.checks?.some((check) => lossPattern.test(check.question)));
+  const lossFound = lossChecked.filter((visit) => currentReport(visit)?.checks?.some((check) => lossPattern.test(check.question) && check.answer === "Desvio"));
   return (
     <>
-      <Head
-        kicker="VISÃO EXECUTIVA"
-        title="Dashboard geral"
-        text={`Indicadores de ${period.toLowerCase()} · ${region} · ${technician}`}
-      />
-      <section className="card visits-today" aria-label="Quadro operacional atual">
-        <CardHead title="Quadro operacional atual" sub="Contagem do Kanban neste navegador, por região e técnico, sem recorte de período" />
-        <div className="visit-statuses">
-          {[
-            ["Visitas em andamento", operation.filter((visit) => !visit.occurrence && visit.status === "progress").length, "gold"],
-            ["Visitas em revisão", operation.filter((visit) => !visit.occurrence && visit.status === "analysis").length, "blue"],
-            ["Visitas concluídas", operation.filter((visit) => !visit.occurrence && visit.status === "done").length, "green"],
-            ["Ocorrências abertas", operation.filter((visit) => visit.occurrence && visit.status !== "done").length, "red"],
-          ].map(([label, count, tone]) => (
-            <button key={label} onClick={goOps}>
-              <i className={String(tone)} /><strong>{count}</strong><span>{label}</span><Icon name="chevron" />
-            </button>
-          ))}
+      <div className="dash-head">
+        <div>
+          <h1>Hoje</h1>
+          <p>{weekday}, {dayLabel}</p>
         </div>
-      </section>
-      <h2 className="mt-6 mb-3 text-sm font-semibold">Indicadores ilustrativos</h2>
-      <div className="kpis">
-        <Kpi
-          icon="arrow"
-          label="Conformidade geral de QA"
-          value={`${qaRate ? qaRate.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : "91,4"}%`}
-          note={answeredChecks.length ? `${answeredChecks.length} respostas consolidadas` : "Aguardando respostas de campo"}
-          tone="green"
-        />
-        <Kpi
-          icon="chart"
-          label="Desperdício médio"
-          value="4,7%"
-          note="-0,9% no período"
-          tone="gold"
-        />
-        <Kpi
-          icon="route"
-          label="Visitas realizadas"
-          value="87%"
-          note="21 de 24 previstas"
-          tone="blue"
-        />
-        <Kpi
-          icon="check"
-          label="Satisfação dos clientes"
-          value={averageSatisfaction ? `${averageSatisfaction.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}/10` : "—"}
-          note={surveyResponses.length ? `${surveyResponses.length} pesquisa${surveyResponses.length === 1 ? "" : "s"} respondida${surveyResponses.length === 1 ? "" : "s"}` : "Aguardando pesquisas"}
-          tone="green"
-        />
-        <button className="kpi alert-card" onClick={goAlerts}>
-          <span className="kpi-icon red">
-            <Icon name="alert" />
-          </span>
-          <small>Não-conformidades críticas</small>
-          <strong>{answeredChecks.filter((check) => check.answer === "Desvio").length || 3}</strong>
-          <p>
-            Ver pendências no Kanban <Icon name="chevron" size={13} />
-          </p>
-        </button>
+        <button type="button" className="primary" onClick={goOps}>Abrir Operações <Icon name="chevron" size={16} /></button>
       </div>
-      <div className="dash-row">
-        <section className="card waste-card">
-          <CardHead
-            title="Comparativo mensal de desperdícios"
-            sub="Erro de processo x excesso de produção"
-            action="Últimos 6 meses"
-          />
-          <div className="legend">
-            <span>
-              <i className="process"></i>Erro de processo
-            </span>
-            <span>
-              <i className="excess"></i>Excesso de produção
-            </span>
-          </div>
-          <div className="bars">
-            {[
-              ["Jan", 48, 35], ["Fev", 57, 31], ["Mar", 44, 40], ["Abr", 39, 28], ["Mai", 35, 24],
-              ["Jun", processLosses ? Math.min(90, processLosses * 12) : 29, excessLosses ? Math.min(90, excessLosses * 12) : 18],
-            ].map(([m, a, b]) => (
-              <div className="bar-set" key={m}>
-                <div>
-                  <i className="process" style={{ height: `${a}%` }}></i>
-                  <i className="excess" style={{ height: `${b}%` }}></i>
-                </div>
-                <span>{m}</span>
-              </div>
-            ))}
-          </div>
-          <div className="chart-insight">
-            <Icon name="arrow" />
-            <p>
-              <b>Redução de 18% nas perdas</b>
-              <span>desde janeiro, com maior ganho em excesso de produção.</span>
-            </p>
-          </div>
-        </section>
-        <section className="card qa-card">
-          <CardHead title="Conformidade de QA" sub="Por área de inspeção" action="91,4%" />
-          {[
-            ["Cadeia de frio", 96],
-            ["Ordem de uso e integridade dos produtos", 93],
-            ["Processo produtivo", 89],
-            ["Vitrine e trade", 84],
-          ].map(([n, v]) => (
-            <div className="qa-row" key={n}>
-              <div>
-                <span>{n}</span>
-                <b>{v}%</b>
-              </div>
-              <i>
-                <em style={{ width: `${v}%` }}></em>
-              </i>
-            </div>
-          ))}
-          <button className="link-btn" onClick={goReports}>
-            Abrir relatório de qualidade <Icon name="chevron" size={14} />
+      <div className="dash-stats" role="group" aria-label="Situação das visitas">
+        {todayStatuses.map(({ label, count, tone, action }) => (
+          <button type="button" key={label} className="card dash-stat" data-tone={tone} data-zero={!count} onClick={action}>
+            <strong>{count}</strong>
+            <span>{label}</span>
           </button>
+        ))}
+      </div>
+      <div className="dash-grid">
+        <section className="card dash-panel" aria-label="Precisa da sua atenção">
+          <CardHead title="Precisa da sua atenção" />
+          {attention.slice(0, 6).map((item) => (
+            <button type="button" key={item.key} className="dash-row" data-tone={item.tone} onClick={() => openVisit(item.visit)}>
+              <i aria-hidden="true" />
+              <span><b>{item.title}</b><small>{item.text}</small></span>
+              <Icon name="chevron" size={16} />
+            </button>
+          ))}
+          {!attention.length && <p className="dash-empty">Nada pendente agora.</p>}
+          {attention.length > 6 && <button type="button" className="link-btn" onClick={goOps}>Mais {attention.length - 6} no quadro <Icon name="chevron" size={14} /></button>}
+          <button type="button" className="link-btn" onClick={goReports}>Relatórios de campo{occurrences ? ` · ${occurrences} ${occurrences === 1 ? "ocorrência aberta" : "ocorrências abertas"}` : ""} <Icon name="chevron" size={14} /></button>
+        </section>
+        <section className="card dash-panel" aria-label="Visitas de hoje">
+          <CardHead title="Visitas de hoje" />
+          {todayVisits.map((visit) => {
+            const done = visit.report ? 6 : visit.modules?.length ?? 0;
+            return <button type="button" key={visit.id} className="dash-row dash-visit" onClick={() => openVisit(visit)} aria-label={`${visit.time} · ${visit.client} · ${visit.tech} · ${stageTitle(visit)} · ${done} de 6 atividades`}>
+              <time>{visit.time}</time>
+              <span><b>{visit.client}</b><small>{visit.tech} · {stageTitle(visit)}</small>
+                <span className="dash-progress" aria-hidden="true"><span style={{ width: `${(done / 6) * 100}%` }} /></span></span>
+              <em>{done}/6</em>
+            </button>;
+          })}
+          {!todayVisits.length && <p className="dash-empty">Nenhuma visita para hoje neste filtro.</p>}
         </section>
       </div>
-      <section className="card visits-today">
-        <CardHead
-          title="Visitas de hoje"
-          sub="Atualização em tempo real da operação"
-          action="18 de junho"
-        />
-        <div className="visit-statuses">
-          {[
-            ["Agendadas", "5", "blue"],
-            ["Em andamento", "2", "gold"],
-            ["Concluídas", "8", "green"],
-            ["Com alerta", "2", "red"],
-          ].map(([l, v, c]) => (
-            <button key={l} onClick={c === "red" ? goAlerts : goOps}>
-              <i className={c}></i>
-              <strong>{v}</strong>
-              <span>{l}</span>
-              <Icon name="chevron" />
-            </button>
-          ))}
-        </div>
-        <div className="timeline">
-          {operation.filter((visit) => visit.date === "Hoje" && !visit.occurrence).sort((a, b) => a.time.localeCompare(b.time)).map((visit) => (
-            <button key={visit.id} onClick={() => openVisit(visit)}>
-              <time>{visit.time}</time><span className="pulse gold" />
-              <p><b>{visit.client}</b><small>{visit.alert ?? visit.tech}</small></p>
-              <em className="tag gold">{columns.find((column) => column.id === visit.status)?.title}</em>
-            </button>
-          ))}
-          {!operation.some((visit) => visit.date === "Hoje" && !visit.occurrence) && <p>Nenhuma visita do dia para estes filtros.</p>}
-        </div>
-      </section>
+      <div className="today-section-head">
+        <h2>Indicadores do período</h2>
+        <p>{displayPeriod(selectedPeriod)}</p>
+      </div>
+      <div className="kpis">
+        <Kpi icon="check" label="Conformidade do checklist" value={percent(checks.length - deviations.length, checks.length)}
+          note={checks.length ? `${deviations.length} ${deviations.length === 1 ? "desvio" : "desvios"} em ${checks.length} ${checks.length === 1 ? "resposta" : "respostas"}` : "Aguardando respostas de campo"} tone="green" />
+        <Kpi icon="route" label="Visitas realizadas" value={percent(completed.length, scheduledInPeriod.length)}
+          note={`${completed.length} de ${scheduledInPeriod.length} agendadas`} tone="blue" />
+        <Kpi icon="chart" label="Visitas com perda informada" value={percent(lossFound.length, lossChecked.length)}
+          note="Perda por processo ou excesso de produção" tone="gold" />
+        <Kpi icon="check" label="Satisfação dos clientes"
+          value={surveys.length ? `${(surveys.reduce((sum, stars) => sum + stars * 2, 0) / surveys.length).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}/10` : "—"}
+          note={surveys.length ? `${surveys.length} respostas de pesquisa` : "Aguardando pesquisas"} tone="green" />
+      </div>
     </>
   );
 }
+
+function fieldDate(value: string | Date) {
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.valueOf()) ? "" : new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(date);
+}
+
 function Kpi({
   icon,
   label,
@@ -1247,38 +1478,46 @@ function Kpi({
     </div>
   );
 }
-function CardHead({ title, sub, action }: { title: string; sub: string; action?: string }) {
+function CardHead({ title, sub, action }: { title: string; sub?: string; action?: string }) {
   return (
     <div className="card-head">
       <div>
         <h2>{title}</h2>
-        <p>{sub}</p>
+        {sub && <p>{sub}</p>}
       </div>
       {action && <span>{action}</span>}
     </div>
   );
 }
 
-function Clients({ notify }: { notify: (s: string) => void }) {
-  const [clientRecords, setClientRecords] = useDemoList("sabor-e-arte.clients", clients);
+type ClientRecord = (typeof clients)[number];
+const lossPattern = /erro de processo|excesso de produção/i;
+const recordDate = (visit: Visit) => visit.report?.sentAt ?? visit.occurrence?.createdAt ?? "";
+
+function Clients({ visits, clientRecords, setClientRecords }: {
+  visits: Visit[];
+  clientRecords: ClientRecord[];
+  setClientRecords: (update: SetStateAction<ClientRecord[]>, message?: string, confirm?: () => void) => Promise<boolean>;
+}) {
   const [q, setQ] = useState(""),
     [filter, setFilter] = useState("Todos"),
-    [selected, setSelected] = useState<(typeof clients)[number] | null>(null),
+    [selectedId, setSelectedId] = useState<number | null>(null),
     [tab, setTab] = useState("Dados cadastrais"),
-    [newOpen, setNewOpen] = useState(false);
+    [newOpen, setNewOpen] = useState(false),
+    [editing, setEditing] = useState(false);
+  const term = q.trim().toLowerCase();
   const list = clientRecords.filter(
     (c) =>
-      (c.name + c.code + c.cnpj).toLowerCase().includes(q.toLowerCase()) &&
+      `${c.name} ${c.code} ${c.cnpj}`.toLowerCase().includes(term) &&
       (filter === "Todos" || c.contract === filter),
   );
+  const selected = clientRecords.find((client) => client.id === selectedId);
   return (
     <>
       <Head
-        kicker="BASE DE CLIENTES"
         title="Supermercados e padarias"
-        text="Cadastros, equipamentos, histórico técnico e evolução de perdas."
       >
-        <button className="primary" onClick={() => setNewOpen(true)}>
+        <button type="button" className="primary" onClick={() => setNewOpen(true)}>
           <Icon name="plus" />
           Novo cliente
         </button>
@@ -1288,24 +1527,23 @@ function Clients({ notify }: { notify: (s: string) => void }) {
           <div className="search">
             <Icon name="search" />
             <input
+              aria-label="Buscar clientes"
+              type="search"
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="Buscar por nome, código ou CNPJ"
             />
           </div>
-          <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+          <select aria-label="Situação do contrato" value={filter} onChange={(e) => setFilter(e.target.value)}>
             <option>Todos</option>
             <option>Ativo</option>
-            <option>Renovação</option>
+            <option>Em negociação</option>
+            <option>Inativo</option>
           </select>
-          <button>
-            <Icon name="filter" />
-            Mais filtros
-          </button>
-          <span>{list.length} clientes</span>
+          <span role="status">{list.length} {list.length === 1 ? "cliente" : "clientes"}</span>
         </div>
         <div className="advanced-table client-table">
-          <div className="tr th">
+          <div className="tr th" aria-hidden="true">
             <span>Cliente</span>
             <span>CNPJ</span>
             <span>Endereço</span>
@@ -1314,10 +1552,12 @@ function Clients({ notify }: { notify: (s: string) => void }) {
           </div>
           {list.map((c) => (
             <button
+              type="button"
               className="tr"
               key={c.id}
+              aria-haspopup="dialog"
               onClick={() => {
-                setSelected(c);
+                setSelectedId(c.id);
                 setTab("Dados cadastrais");
               }}
             >
@@ -1325,62 +1565,81 @@ function Clients({ notify }: { notify: (s: string) => void }) {
                 <b>{c.name}</b>
                 <small>{c.code}</small>
               </span>
-              <span>{c.cnpj}</span>
+              <span>{formatCnpj(c.cnpj)}</span>
               <span>{c.address}</span>
               <span>
-                <em
-                  className={
-                    c.status.includes("Alerta")
-                      ? "danger"
-                      : c.status.includes("Pendente")
-                        ? "warning"
-                        : "ok"
-                  }
-                >
+                <em className={c.status.includes("Alerta") ? "danger" : c.status.includes("Pendente") || c.contract !== "Ativo" ? "warning" : "ok"}>
                   {c.status}
                 </em>
               </span>
               <Icon name="chevron" />
             </button>
           ))}
+          {!list.length && <div className="empty-state">
+            {clientRecords.length ? <>
+              <b>Nenhum cliente neste filtro</b>
+              <p>Altere a busca ou a situação do contrato.</p>
+              <button type="button" className="secondary" onClick={() => { setQ(""); setFilter("Todos"); }}>Limpar filtros</button>
+            </> : <>
+              <b>Nenhum cliente cadastrado</b>
+              <p>Cadastre o primeiro cliente para agendar visitas.</p>
+            </>}
+          </div>}
         </div>
       </section>
-      <button className="floating-add" onClick={() => setNewOpen(true)}>
+      <button type="button" className="floating-add" onClick={() => setNewOpen(true)}>
         <Icon name="plus" />
         Novo cliente
       </button>
       {selected && (
         <ClientDrawer
           client={selected}
+          visits={visits.filter((visit) => visit.code === selected.code)}
           tab={tab}
           setTab={setTab}
-          close={() => setSelected(null)}
-          notify={notify}
+          close={() => setSelectedId(null)}
+          edit={() => setEditing(true)}
         />
       )}
-      {newOpen && <NewClientModal close={() => setNewOpen(false)} save={(client) => { setClientRecords((current) => [...current, client]); setNewOpen(false); notify("Cliente cadastrado"); }} />}
+      {/* A chave recomeça o formulário se outra pessoa alterar este cliente antes de salvar. */}
+      {selected && editing && <ClientModal key={JSON.stringify(selected)} client={selected} existing={clientRecords} close={() => setEditing(false)}
+        save={(client, message) => setClientRecords((current) => current.map((item) => item.id === client.id ? client : item), message, () => setEditing(false))} />}
+      {newOpen && <ClientModal existing={clientRecords} close={() => setNewOpen(false)}
+        save={(client, message) => setClientRecords((current) => [...current, client], message)} />}
     </>
   );
 }
 
 function ClientDrawer({
   client,
+  visits,
   tab,
   setTab,
   close,
-  notify,
+  edit,
 }: {
-  client: (typeof clients)[number];
+  edit: () => void;
+  client: ClientRecord;
+  visits: Visit[];
   tab: string;
   setTab: (s: string) => void;
   close: () => void;
-  notify: (s: string) => void;
 }) {
   const [closing, requestClose] = useSurfaceClose(close, "--drawer-close-duration");
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape" && !document.querySelector(".modal[role=dialog]")) requestClose(); };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  });
+  const records = visits.filter((visit) => recordDate(visit)).sort((a, b) => recordDate(b).localeCompare(recordDate(a)));
+  const reports = records.filter((visit) => visit.report);
+  const lossReports = reports.filter((visit) => currentReport(visit)?.checks?.some((check) => lossPattern.test(check.question)));
+  const withLoss = lossReports.filter((visit) => currentReport(visit)?.checks?.some((check) => lossPattern.test(check.question) && check.answer === "Desvio"));
+  const shortDate = (value: string) => new Date(value).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
   return (
     <>
       <div className="overlay motion-backdrop" data-closing={closing} onClick={requestClose} />
-      <aside className="drawer motion-drawer" data-closing={closing} inert={closing}>
+      <aside className="drawer motion-drawer" data-closing={closing} inert={closing} role="dialog" aria-modal="true" aria-label={`Cliente ${client.name}`}>
         <div className="drawer-head">
           <div>
             <small>{client.code}</small>
@@ -1389,13 +1648,13 @@ function ClientDrawer({
               {client.status}
             </span>
           </div>
-          <button onClick={requestClose} aria-label="Fechar cliente">
+          <button type="button" onClick={requestClose} aria-label="Fechar cliente" autoFocus>
             <Icon name="close" />
           </button>
         </div>
-        <div className="tabs">
+        <div className="tabs" role="group" aria-label="Seções do cliente">
           {["Dados cadastrais", "Histórico de registros", "Evolução de desperdícios"].map((t) => (
-            <button className={tab === t ? "active" : ""} onClick={() => setTab(t)} key={t}>
+            <button type="button" className={tab === t ? "active" : ""} aria-pressed={tab === t} onClick={() => setTab(t)} key={t}>
               {t}
             </button>
           ))}
@@ -1405,119 +1664,76 @@ function ClientDrawer({
             <>
               <div className="section-title">
                 <h3>Dados cadastrais</h3>
-          <button type="button" disabled title="Edição cadastral será habilitada na próxima etapa">
-                  <Icon name="edit" />
-                  Editar
-                </button>
+                <button type="button" onClick={edit}>Editar cadastro</button>
               </div>
               <div className="info-grid">
-                <Info l="CNPJ" v={client.cnpj} />
+                <Info l="CNPJ" v={formatCnpj(client.cnpj)} />
                 <Info l="Contrato" v={client.contract} />
                 <Info l="Endereço" v={client.address} />
-                <Info l="Geolocalização" v={client.geo} />
+                <Info l="CEP" v={client.cep || "Não informado"} />
+                <Info l="Ponto do CEP para conferir fotos" v={client.geo ? "Registrado" : "Não obtido. Edite o cadastro para buscar de novo."} />
               </div>
               <div className="section-title">
                 <h3>Equipamentos em comodato</h3>
-                <button type="button" disabled title="Cadastro de equipamentos será habilitado na próxima etapa">
-                  <Icon name="plus" />
-                  Adicionar
-                </button>
               </div>
-              {Array.from({ length: client.freezers }).map((_, i) => (
+              {client.freezers > 0 ? Array.from({ length: client.freezers }).map((_, i) => (
                 <div className="equipment" key={i}>
                   <span>
                     <Icon name="box" />
                   </span>
                   <div>
-                    <b>Freezer horizontal {String(i + 1).padStart(2, "0")}</b>
-                    <small>
-                      Patrimônio SA-{client.id}0{i + 1} · Em operação
-                    </small>
+                    <b>Freezer {String(i + 1).padStart(2, "0")}</b>
+                    <small>Registro do cadastro de demonstração</small>
                   </div>
-                  <em>−18°C</em>
-                  <Icon name="chevron" />
                 </div>
-              ))}
+              )) : <p className="empty-note">O cadastro de equipamentos ainda não está disponível nesta versão.</p>}
             </>
           )}
           {tab === "Histórico de registros" && (
             <>
               <div className="section-title">
-                <h3>Checklists e evidências</h3>
-                <select>
-                  <option>Todos os registros</option>
-                </select>
+                <h3>Checklists e ocorrências</h3>
+                <small>{records.length} {records.length === 1 ? "registro" : "registros"}</small>
               </div>
-              {[
-                ["18 Jun", "Checklist de rotina", "91%", "Bruno Lima"],
-                ["03 Jun", "Ação de trade", "96%", "Mariana Souza"],
-                ["20 Mai", "Auditoria técnica", "88%", "Paulo Reis"],
-              ].map((r, i) => (
-                <div className="history" key={r[0]}>
-                  <span className={i === 2 ? "warn" : ""}>
-                    <Icon name="clipboard" />
+              {!records.length && <p className="empty-note">Nenhum checklist enviado ou ocorrência registrada para este cliente.</p>}
+              {records.map((visit) => {
+                const checks = currentReport(visit)?.checks ?? [];
+                const deviations = checks.filter((check) => check.answer === "Desvio").length;
+                const photos = (currentReport(visit)?.photos?.filter(Boolean).length ?? 0) + checks.reduce((sum, check) => sum + (check.photos?.length ?? (check.photo ? 1 : 0)), 0);
+                return <div className="history" key={visit.id}>
+                  <span className={deviations || visit.occurrence ? "warn" : ""}>
+                    <Icon name={visit.occurrence ? "alert" : "clipboard"} />
                   </span>
                   <div>
-                    <b>{r[1]}</b>
-                    <small>
-                      {r[0]} · {r[3]}
-                    </small>
-                    <div className="photo-strip">
-                      <i>
-                        <Icon name="camera" size={13} />
-                      </i>
-                      <i>
-                        <Icon name="camera" size={13} />
-                      </i>
-                      <i>
-                        <Icon name="camera" size={13} />
-                      </i>
-                      <em>3 fotos</em>
-                    </div>
+                    <b>{visit.occurrence?.title ?? visit.kind}</b>
+                    <small>{shortDate(recordDate(visit))} · {visit.tech} · {columns.find((column) => column.id === visit.status)?.title ?? visit.status}</small>
+                    {visit.report && <small>{photos} {photos === 1 ? "foto" : "fotos"} · {visit.addenda?.length ? `${visit.addenda.length} adendo(s)` : "sem adendos"}</small>}
                   </div>
-                  <strong>{r[2]}</strong>
-                </div>
-              ))}
+                  {visit.report && <strong>{checks.length ? `${checks.length - deviations}/${checks.length} conformes` : "Sem respostas"}</strong>}
+                </div>;
+              })}
             </>
           )}
           {tab === "Evolução de desperdícios" && (
             <>
               <div className="loss-summary">
                 <div>
-                  <small>Perda média atual</small>
-                  <b>{client.loss.at(-1)}%</b>
-                  <span>-1,2% vs. período anterior</span>
-                </div>
-                <div>
-                  <small>Meta do programa</small>
-                  <b>≤ 3,0%</b>
-                  <span>Excelência +Gestão</span>
+                  <small>Visitas com perda informada</small>
+                  <b>{lossReports.length ? `${withLoss.length} de ${lossReports.length}` : "—"}</b>
+                  <span>Perda por erro de processo ou excesso de produção</span>
                 </div>
               </div>
-              <h3>Evolução nas últimas quinzenas</h3>
-              <div className="line-chart">
-                {client.loss.map((v, i) => (
-                  <div key={i}>
-                    <i style={{ height: `${v * 8}px` }}>
-                      <b>{v}%</b>
-                    </i>
-                    <span>
-                      {i % 2 ? "2ª" : "1ª"} Q{i < 2 ? " Abr" : i < 4 ? " Mai" : " Jun"}
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <div className="breakdown">
-                <h3>Composição das perdas</h3>
-                <p>
-                  <span>Erro de processo</span>
-                  <b>64%</b>
-                </p>
-                <p>
-                  <span>Excesso de produção</span>
-                  <b>36%</b>
-                </p>
-              </div>
+              {!lossReports.length && <p className="empty-note">Ainda não há checklists com perguntas de perda para este cliente.</p>}
+              {!!lossReports.length && <ul className="loss-history">
+                {lossReports.map((visit) => {
+                  const losses = currentReport(visit)?.checks?.filter((check) => lossPattern.test(check.question) && check.answer === "Desvio") ?? [];
+                  return <li key={visit.id}>
+                    <time dateTime={visit.report?.sentAt}>{shortDate(visit.report?.sentAt ?? "")}</time>
+                    <span>{losses.length ? losses.map((check) => check.question).join(" · ") : "Sem perda informada"}</span>
+                  </li>;
+                })}
+              </ul>}
+              <p className="empty-note">Percentuais e metas de perda dependem de uma medição que o checklist atual não registra.</p>
             </>
           )}
         </div>
@@ -1533,47 +1749,113 @@ function Info({ l, v }: { l: string; v: string }) {
     </div>
   );
 }
-function NewClientModal({ close, save }: { close: () => void; save: (client: (typeof clients)[number]) => void }) {
+function ClientModal({ client, existing, close, save }: {
+  client?: ClientRecord;
+  existing: ClientRecord[];
+  close: () => void;
+  save: (client: ClientRecord, message: string) => Promise<boolean>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const digits = (value: string) => value.replace(/[^0-9a-z]/gi, "").toUpperCase();
+  // Mesmo id e código entre tentativas; o modal fecha quando o cliente aparece no cadastro.
+  const pending = useRef<{ id: number; code: string } | null>(null);
+  const savedId = pending.current && existing.some((client) => client.id === pending.current?.id) ? pending.current.id : null;
+  useEffect(() => { if (savedId !== null) close(); }, [savedId]);
+  // Uma consulta por CEP digitado; o envio do formulário reaproveita a que já está em andamento.
+  const search = useRef<{ cep: string; result: Promise<{ geo: string; address: string }> } | null>(null);
+  const addressField = useRef<HTMLInputElement>(null);
+  const filled = useRef("");
+  const [cepStatus, setCepStatus] = useState("");
+  const locate = (cep: string) => {
+    if (search.current?.cep !== cep) {
+      search.current = { cep, result: fetch(`/api/cep/${cep.replace("-", "")}`).then((reply) => reply.ok ? reply.json() : null)
+        .catch(() => null).then((body) => ({ geo: String(body?.geo ?? ""), address: String(body?.address ?? "") })) };
+    }
+    return search.current.result;
+  };
+  const lookup = async (cep: string) => {
+    if (cep.length !== 9) { setCepStatus(""); return; }
+    setCepStatus("Buscando CEP…");
+    const found = await locate(cep);
+    if (search.current?.cep !== cep) return;
+    const field = addressField.current;
+    // Não apaga o que foi digitado à mão: só preenche campo vazio ou preenchido pela busca.
+    if (field && found.address && (!field.value.trim() || field.value === filled.current)) {
+      field.value = filled.current = found.address;
+    }
+    if (!found.geo && !found.address) search.current = null;
+    setCepStatus(found.address
+      ? `Localizado: ${found.address}. Confira o endereço e acrescente o número.${found.geo ? "" : " Sem ponto no mapa para este CEP."}`
+      : found.geo ? "CEP localizado." : "Não foi possível localizar este CEP. Confira os números ou preencha o endereço.");
+  };
   return (
-    <Modal title="Cadastrar novo cliente" close={close}>
-      <form onSubmit={(event) => { event.preventDefault(); const fields = new FormData(event.currentTarget); const name = String(fields.get("name") ?? "").trim(); const cnpj = String(fields.get("cnpj") ?? "").trim(); const address = String(fields.get("address") ?? "").trim(); if (!name || !cnpj || !address) return; save({ id: Date.now(), name, code: `CLI-${String(Date.now()).slice(-5)}`, cnpj, address, status: String(fields.get("contract") ?? "Ativo"), contract: String(fields.get("contract") ?? "Ativo"), freezers: 0, geo: `${fields.get("latitude") || ""}, ${fields.get("longitude") || ""}`, loss: [] }); }}>
+    <Modal title={client ? "Editar cliente" : "Cadastrar novo cliente"} close={() => { if (!busy) close(); }}>
+      <form onSubmit={async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        const fields = new FormData(event.currentTarget);
+        const name = String(fields.get("name") ?? "").trim();
+        const cnpj = String(fields.get("cnpj") ?? "").trim();
+        const address = String(fields.get("address") ?? "").trim();
+        if (!name || !cnpj || !address) return;
+        const cep = String(fields.get("cep") ?? "").trim();
+        const contract = String(fields.get("contract") ?? "Ativo");
+        setBusy(true);
+        if (!client) pending.current ??= { id: localId(), code: `CLI-${String(localId()).slice(-6)}` };
+        const identity = client ?? pending.current!;
+        // Sem o ponto do CEP o cadastro é salvo; só a distância das fotos fica indisponível.
+        const geo = !cep ? "" : client?.geo && client.cep === cep ? client.geo : (await locate(cep)).geo;
+        await save({ id: identity.id, code: identity.code, name, cnpj, address, cep, status: contract, contract, freezers: client?.freezers ?? 0, geo, loss: client?.loss ?? [] },
+          geo ? client ? "Cliente atualizado" : "Cliente cadastrado" : "Cliente salvo sem o ponto do CEP. As fotos ficam sem conferência de distância.");
+        setBusy(false);
+      }}>
       <div className="form-grid">
         <label>
           Nome fantasia
-          <input name="name" placeholder="Ex.: Supermercado Central" required />
+          <input name="name" defaultValue={client?.name} placeholder="Ex.: Supermercado Central" required maxLength={160} />
         </label>
         <label>
           CNPJ
-          <input name="cnpj" placeholder="00.000.000/0000-00" required />
+          <input name="cnpj" defaultValue={client && formatCnpj(client.cnpj)} placeholder="00.000.000/0000-00" required maxLength={18} autoCapitalize="characters" autoComplete="off"
+            pattern="[0-9A-Z]{2}\.[0-9A-Z]{3}\.[0-9A-Z]{3}/[0-9A-Z]{4}-\d{2}" title="CNPJ com 14 posições" onInput={(event) => {
+            const field = event.currentTarget;
+            const typed = field.value.slice(0, field.selectionStart ?? field.value.length).replace(/[^0-9a-z]/gi, "").length;
+            field.value = formatCnpj(field.value);
+            // Mantém o cursor depois do mesmo caractere ao editar no meio.
+            let caret = 0;
+            for (let seen = 0; caret < field.value.length && seen < typed; caret++) if (/[0-9A-Z]/.test(field.value[caret])) seen++;
+            field.setSelectionRange(caret, caret);
+            field.setCustomValidity(existing.some((item) => item.id !== (client ?? pending.current)?.id && digits(item.cnpj) && digits(item.cnpj) === digits(field.value)) ? "Já existe um cliente com esse CNPJ." : "");
+          }} />
         </label>
         <label>
           Código
-          <input placeholder="Gerado automaticamente" disabled />
+          <input placeholder="Gerado automaticamente" defaultValue={client?.code} disabled />
         </label>
         <label>
           Status do contrato
-          <select name="contract">
+          <select name="contract" defaultValue={client?.contract ?? "Ativo"}>
             <option>Ativo</option>
             <option>Em negociação</option>
+            {client && <option>Inativo</option>}
           </select>
         </label>
+        <label>
+          CEP
+          <input name="cep" defaultValue={client?.cep} placeholder="00000-000" required={!client || !!client.cep} inputMode="numeric" autoComplete="off" pattern="\d{5}-\d{3}"
+            onInput={(event) => { event.currentTarget.value = formatCep(event.currentTarget.value); void lookup(event.currentTarget.value); }} />
+        </label>
+        <p className="full activity-period-help" role="status">{cepStatus}</p>
         <label className="full">
           Endereço
-          <input name="address" placeholder="Rua, número, bairro, cidade" required />
+          <input ref={addressField} name="address" defaultValue={client?.address} placeholder="Rua, número, bairro, cidade" required maxLength={300} />
         </label>
-        <label>
-          Latitude
-          <input name="latitude" placeholder="-22.0000" />
-        </label>
-        <label>
-          Longitude
-          <input name="longitude" placeholder="-47.0000" />
-        </label>
+        {client && <p className="full activity-period-help">Visitas já agendadas mantêm o nome e o endereço do dia em que foram criadas.</p>}
       </div>
       <div className="modal-actions">
-        <button onClick={close}>Cancelar</button>
-        <button className="primary" type="submit">
-          Salvar cliente
+        <button type="button" onClick={close} disabled={busy}>Cancelar</button>
+        <button className="primary" type="submit" disabled={busy}>
+          {busy ? "Salvando…" : "Salvar cliente"}
         </button>
       </div>
       </form>
@@ -1581,7 +1863,9 @@ function NewClientModal({ close, save }: { close: () => void; save: (client: (ty
   );
 }
 
-function Team({ visits, openVisit, savePerson }: {
+function Team({ editable, onPeopleChanged, visits, openVisit, savePerson }: {
+  editable: boolean;
+  onPeopleChanged: () => void;
   visits: Visit[];
   openVisit: (visit: Visit) => void;
   savePerson: (person: (typeof staff)[number], previous?: (typeof staff)[number]) => void;
@@ -1589,6 +1873,7 @@ function Team({ visits, openVisit, savePerson }: {
   const people = useContext(StaffContext);
   const [selected, setSelected] = useState<(typeof staff)[number] | null>(null);
   const [editing, setEditing] = useState(false);
+  const [inviting, setInviting] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [agendaOnly, setAgendaOnly] = useState(false);
   const assigned = visits.filter((visit) => !visit.occurrence && visit.tech === selected?.name);
@@ -1597,7 +1882,7 @@ function Team({ visits, openVisit, savePerson }: {
   const close = () => { setSelected(null); setEditing(false); setAgendaOnly(false); setShowHistory(false); };
   const [closing, requestClose] = useSurfaceClose(close, "--drawer-close-duration");
   const openRecord = (visit: Visit) => { close(); openVisit(visit); };
-  const profileForm = editing && (
+  const profileForm = editable && editing && (
       <form onSubmit={(event) => {
         event.preventDefault();
         const fields = new FormData(event.currentTarget);
@@ -1627,19 +1912,26 @@ function Team({ visits, openVisit, savePerson }: {
   );
   return (
     <>
-      <Head kicker="GESTÃO DE EQUIPE" title="Técnicos e promotores" text="Perfis, regiões de atuação e registros de campo.">
-        <button className="primary" onClick={() => setEditing(true)}><Icon name="plus" />Novo colaborador</button>
+      <Head title="Técnicos e promotores">
+        {editable
+          ? <button className="primary" onClick={() => setEditing(true)}><Icon name="plus" />Novo colaborador</button>
+          : <button className="primary" onClick={() => setInviting(true)}><Icon name="plus" />Convidar pessoa</button>}
       </Head>
+      {!people.length && <div className="card empty-state" role="status">
+        <b>Nenhum técnico ativo</b>
+        <p>{editable ? "Cadastre um colaborador para atribuir visitas." : "Use Convidar pessoa para liberar o acesso de um técnico."}</p>
+      </div>}
       <div className="team-grid">
         {people.map((person) => (
-          <button className="person-card card" key={person.id} onClick={() => setSelected(person)}>
+          <button type="button" className="person-card card" key={person.id} onClick={() => setSelected(person)} aria-haspopup="dialog">
             <div className="person-top"><div className="avatar">{person.initial}</div><em>{person.status}</em></div>
             <h3>{person.name}</h3><p>{person.role}</p>
-            <div className="person-meta"><span><Icon name="map" />{person.region}</span></div>
+            <div className="person-meta"><span><Icon name="map" />{person.region || "Região não informada"}</span></div>
             <div className="person-foot"><span>Ver perfil</span><Icon name="chevron" /></div>
           </button>
         ))}
       </div>
+      {inviting && <Modal title="Convidar pessoa" close={() => setInviting(false)}><InviteForm onInvited={onPeopleChanged} /></Modal>}
       {editing && !selected && <Modal title="Novo colaborador" close={() => setEditing(false)}>{profileForm}</Modal>}
       {selected && (
         <>
@@ -1654,6 +1946,7 @@ function Team({ visits, openVisit, savePerson }: {
                 <h3>Editar perfil e região</h3>
                 {profileForm}
               </section> : <>
+              {!editable && "accountId" in selected && <RenewLink key={String(selected.accountId)} id={String(selected.accountId)} />}
               <div className="section-title"><h3>Próximas rotas</h3><button onClick={() => setAgendaOnly(!agendaOnly)}>{agendaOnly ? "Voltar ao perfil" : "Editar agenda"}</button></div>
               {agendaOnly && <p>Escolha uma visita para editar o responsável, o horário limite ou a orientação.</p>}
               {routes.length === 0 && <p>Nenhuma visita pendente para este colaborador.</p>}
@@ -1666,7 +1959,9 @@ function Team({ visits, openVisit, savePerson }: {
                 {(showHistory ? history : history.slice(0, 3)).map((visit) => <button className="audit-item" key={visit.id} onClick={() => openRecord(visit)}>
                   <Icon name="clipboard" /><div><b>{visit.client}</b><small>{columns.find((column) => column.id === visit.status)?.title}</small></div><Icon name="chevron" />
                 </button>)}
-                <button className="wide-secondary" onClick={() => setEditing(true)}><Icon name="edit" />Editar perfil e região</button>
+                {editable && <button className="wide-secondary" onClick={() => setEditing(true)}><Icon name="edit" />Editar perfil e região</button>}
+                {!editable && "accountId" in selected && <ManageTechnician key={String(selected.accountId)} id={String(selected.accountId)} name={selected.name} openVisits={routes.length}
+                  onChanged={() => { close(); onPeopleChanged(); }} />}
               </>}
               </>}
             </div>
@@ -1689,13 +1984,15 @@ function Kanban({
   targetId: number | null;
   clearTarget: () => void;
   visits: Visit[];
-  setVisits: (v: Visit[]) => void;
+  setVisits: (v: Visit[], message?: string, confirm?: () => void) => Promise<boolean>;
   alertOnly: boolean;
   setAlertOnly: (v: boolean) => void;
   notify: (s: string) => void;
 }) {
   const [drag, setDrag] = useState<number | null>(null),
     [selected, setSelected] = useState<Visit | null>(null),
+    [selectedStatus, setSelectedStatus] = useState<string | undefined>(),
+    [creatingBusy, setCreatingBusy] = useState(false),
     [query, setQuery] = useState(""),
     [creating, setCreating] = useState(false),
     [stage, setStage] = useState("planned"),
@@ -1704,14 +2001,38 @@ function Kanban({
   const filterPanelRef = useRef<HTMLDivElement>(null);
   const filterButtonRef = useRef<HTMLButtonElement>(null);
   const staff = useContext(StaffContext);
+  const clients = useContext(ClientContext);
   useEffect(() => {
     if (!filterOpen) return;
     const closeOnOutside = (event: PointerEvent) => {
       if (event.target instanceof Node && !filterPanelRef.current?.contains(event.target) && !filterButtonRef.current?.contains(event.target)) setFilterOpen(false);
     };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setFilterOpen(false);
+      filterButtonRef.current?.focus();
+    };
     document.addEventListener("pointerdown", closeOnOutside);
-    return () => document.removeEventListener("pointerdown", closeOnOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
   }, [filterOpen]);
+  const activeClients = clients.filter((client) => client.contract !== "Inativo");
+  // O id da nova atividade é mantido entre tentativas: se a primeira gravou e a
+  // resposta se perdeu, a repetição esbarra na revisão e não duplica o cartão.
+  const pendingCreate = useRef<number | null>(null);
+  const closeCreate = () => { pendingCreate.current = null; setCreating(false); };
+  const createdId = pendingCreate.current !== null && visits.some((visit) => visit.id === pendingCreate.current) ? pendingCreate.current : null;
+  useEffect(() => {
+    if (createdId === null) return;
+    closeCreate();
+    setAlertOnly(false);
+    setQuery("");
+    setPeriodFilter("Todos");
+    setStage("planned");
+  }, [createdId]);
   const target = visits.find((visit) => visit.id === targetId);
   const [canDragCards, setCanDragCards] = useState(false);
   useEffect(() => {
@@ -1727,9 +2048,10 @@ function Kanban({
     setQuery("");
     setStage(targetStatus);
   }, [targetId, targetStatus]);
-  const currentCard = target ?? selected;
+  const currentCard = target ?? visits.find((visit) => visit.id === selected?.id);
   const closeCard = () => {
     setSelected(null);
+    setSelectedStatus(undefined);
     clearTarget();
   };
   const visibleVisits = visits.filter((v) =>
@@ -1737,8 +2059,9 @@ function Kanban({
     (periodFilter === "Todos" || (v.period?.label ?? "Dia") === periodFilter) &&
     `${v.client} ${v.tech} ${v.occurrence?.title ?? ""}`.toLowerCase().includes(query.toLowerCase())
   );
-  const saveCard = (previous: Visit, updated: Visit) => {
-    const record = previous.status === updated.status ? updated : {
+  // O servidor carimba a movimentação; na demonstração ela é registrada aqui.
+  const saveCard = (previous: Visit, updated: Visit, message: string) => {
+    const record = !demo || previous.status === updated.status ? updated : {
       ...updated,
       movements: [...(previous.movements ?? []), {
         from: previous.status,
@@ -1747,31 +2070,34 @@ function Kanban({
         reason: updated.status === "waiting" ? updated.waitingReason : undefined,
       }],
     };
-    setVisits(visits.map((visit) => visit.id === record.id ? record : visit));
+    return setVisits(visits.map((visit) => visit.id === record.id ? record : visit), message);
   };
+  const stageLabel = (status: string) => columns.find((column) => column.id === status)?.title ?? status;
   const drop = (status: string) => {
     if (drag === null) return;
     const visit = visits.find((item) => item.id === drag);
     setDrag(null);
     if (!visit || visit.status === status) return;
     if (status === "waiting") {
+      if (!canMoveVisit(visit, status)) { notify("Atividades concluídas não podem voltar para Aguardando."); return; }
       setSelected(visit);
-      notify("Selecione Aguardando e informe o motivo");
+      setSelectedStatus("waiting");
       return;
     }
     if (status === "done") {
-      notify("Abra a visita em revisão para aprová-la");
+      notify("Abra o cartão em revisão para aprová-lo");
       return;
     }
-    saveCard(visit, { ...visit, status });
-    notify("Etapa da visita atualizada neste navegador");
+    if (!demo && !canMoveVisit(visit, status)) {
+      notify(`Este cartão não pode ir de ${stageLabel(visit.status)} para ${stageLabel(status)}.`);
+      return;
+    }
+    void saveCard(visit, { ...visit, status }, `Cartão movido para ${stageLabel(status)}`);
   };
   return (
     <section className="operations-board" aria-label="Quadro de operações">
       <Head
-        kicker="CENTRO DE OPERAÇÕES"
         title="Operações e rotas"
-        text="Alocação de rotas regulares, ações quinzenais e auditoria de desvios."
       >
         <button className="primary" onClick={() => setCreating(true)}>
           <Icon name="plus" />
@@ -1788,17 +2114,23 @@ function Kanban({
           <Icon name="search" />
           <input aria-label="Buscar cartões" placeholder="Buscar cliente, técnico ou ocorrência" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        <button ref={filterButtonRef} type="button" aria-expanded={filterOpen} className={filterOpen || alertOnly || periodFilter !== "Todos" ? "active" : ""} onClick={() => setFilterOpen((open) => !open)}>
+        <button ref={filterButtonRef} type="button" aria-expanded={filterOpen} aria-controls="kanban-filter-panel" className={filterOpen || alertOnly || periodFilter !== "Todos" ? "active" : ""} onClick={() => setFilterOpen((open) => !open)}>
           <Icon name="filter" />
           <span>Filtro</span>
           {(alertOnly || periodFilter !== "Todos") && <b>{visibleVisits.length}</b>}
         </button>
         <span>{canDragCards ? "Arraste ou abra um cartão para mudar a etapa" : "Abra um cartão para mudar a etapa"}</span>
       </div>
-      {filterOpen && <div ref={filterPanelRef} className="kanban-filter-panel">
+      {filterOpen && <div ref={filterPanelRef} id="kanban-filter-panel" className="kanban-filter-panel">
         <label>Período<select value={periodFilter} onChange={(event) => setPeriodFilter(event.target.value)}><option>Todos</option><option>Dia</option><option>Semana</option><option>Quinzena</option><option>Mês</option></select></label>
-        <button type="button" className="secondary" onClick={() => { setPeriodFilter("Todos"); setAlertOnly(false); }}>Limpar filtros</button>
+        <label className="kanban-filter-check"><input type="checkbox" checked={alertOnly} onChange={(event) => setAlertOnly(event.target.checked)} />Só com alerta ou solicitação</label>
+        <button type="button" className="secondary" onClick={() => { setPeriodFilter("Todos"); setAlertOnly(false); setQuery(""); }}>Limpar filtros</button>
       </div>}
+      {(alertOnly || periodFilter !== "Todos" || query) && <p className="kanban-filter-summary" role="status">
+        {visibleVisits.length} de {visits.length} cartões no recorte
+        {alertOnly && " · só com alerta ou solicitação"}{periodFilter !== "Todos" && ` · período: ${periodFilter}`}{query && ` · busca: “${query}”`}
+        <button type="button" className="link-btn" onClick={() => { setPeriodFilter("Todos"); setAlertOnly(false); setQuery(""); }}>Limpar</button>
+      </p>}
       <div className="kanban-stage" role="group" aria-label="Etapa do quadro">
         {columns.map((column) => (
           <button type="button" key={column.id} aria-label={`Filtrar por ${column.title}`} title={column.title} aria-pressed={stage === column.id} onClick={() => setStage(column.id)}>
@@ -1832,6 +2164,8 @@ function Kanban({
                     onDragStart={() => setDrag(v.id)}
                     onDragEnd={() => setDrag(null)}
                     onClick={() => setSelected(v)}
+                    aria-haspopup="dialog"
+                    aria-label={`${v.occurrence?.title ?? v.client}, ${v.kind}, ${stageLabel(v.status)}, ${v.tech}`}
                     className={`visit-card ${v.alert ? "has-alert" : ""}`}
                     data-correction={!!v.correction}
                     key={v.id}
@@ -1866,7 +2200,7 @@ function Kanban({
                           .map((x) => x[0])
                           .join("")}
                       </div>
-                      <small>{v.tech}</small>
+                      <small>{v.tech}{v.status !== "done" && !staff.some((person) => person.name === v.tech) && " (inativo)"}</small>
                       <time>
                         {v.period ? displayPeriod(v.period) : v.date}
                         <b>{v.time}</b>
@@ -1876,7 +2210,7 @@ function Kanban({
                 ))}
               {!visibleVisits.some((visit) => visit.status === col.id) && <p className="column-empty">{visibleVisits.length ? "Nenhum cartão nesta etapa. Selecione outra etapa para ver os demais." : "Nenhum cartão corresponde aos filtros."}</p>}
               {!alertOnly && col.id === "planned" && (
-                <button className="add-visit" onClick={() => setCreating(true)}>
+                <button type="button" className="add-visit" onClick={() => setCreating(true)}>
                   <Icon name="plus" />
                   Adicionar atividade
                 </button>
@@ -1885,76 +2219,116 @@ function Kanban({
           </div>
         ))}
       </div>
-      {creating && <Modal title="Nova atividade" mobileBoard close={() => setCreating(false)}>
-        <form onSubmit={(event) => {
+      {creating && <Modal title="Nova atividade" mobileBoard close={() => { if (!creatingBusy) closeCreate(); }}>
+        {!activeClients.length || !staff.length ? <div className="empty-state" role="status">
+          <b>Não é possível criar atividades ainda</b>
+          <p>{!activeClients.length ? "Cadastre um cliente ativo em Clientes. " : ""}{!staff.length ? "Nenhum técnico ativo foi encontrado no cadastro de acesso." : ""}</p>
+          <div className="modal-actions"><button type="button" onClick={closeCreate}>Fechar</button></div>
+        </div> : <form onSubmit={async (event) => {
           event.preventDefault();
+          if (creatingBusy) return;
           const fields = new FormData(event.currentTarget);
-          const client = clients.find((item) => item.code === fields.get("client"));
+          const client = activeClients.find((item) => item.code === fields.get("client"));
           if (!client) return;
           const date = String(fields.get("date"));
           const period = visitPeriod(date, String(fields.get("period")));
-          setVisits([...visits, {
-            id: Math.max(0, ...visits.map((visit) => visit.id)) + 1,
+          setCreatingBusy(true);
+          // O formulário só fecha quando o cartão aparece nos dados do servidor.
+          pendingCreate.current ??= localId();
+          await setVisits([...visits, {
+            id: pendingCreate.current,
             client: client.name, code: client.code, city: client.address,
             tech: String(fields.get("tech")), date: date.split("-").reverse().join("/"), period,
             time: String(fields.get("time")), kind: String(fields.get("kind")), guidance: String(fields.get("guidance") ?? "").trim(), status: "planned",
-          }]);
-          setCreating(false);
-          setAlertOnly(false);
-          setQuery("");
-          setStage("planned");
-            notify("Atividade criada em A fazer");
+          }], "Atividade criada em A fazer");
+          setCreatingBusy(false);
         }}>
           <div className="form-grid">
-            <label className="full">Empresa parceira<select name="client" required>{clients.map((client) => <option key={client.code} value={client.code}>{client.name}</option>)}</select></label>
+            <label className="full">Empresa parceira<select name="client" required>{activeClients.map((client) => <option key={client.code} value={client.code}>{client.name}</option>)}</select></label>
             <label>Responsável<select name="tech" required>{staff.map((person) => <option key={person.id}>{person.name}</option>)}</select></label>
             <label>Motivo da visita<select name="kind" aria-label="Motivo da visita" defaultValue="Acompanhamento de rotina" required><option>Acompanhamento de rotina</option><option>Correção de problema</option><option>Treinamento</option><option>Implantação de produto</option><option>Ação de Trade (Festival)</option></select></label>
             <label className="full">Quando esta atividade deve acontecer?<select name="period"><option>Dia</option><option>Semana</option><option>Quinzena</option><option>Mês</option></select></label>
             <p className="full activity-period-help">A atividade será criada no Kanban para o período escolhido. Use “Dia” quando houver uma data específica.</p>
-            <label>Data de referência<input name="date" type="date" required /></label>
-            <label>Horário limite<input name="time" type="time" required /></label>
+            <label>Data de referência<input name="date" type="date" min={fieldDate(new Date())} required /></label>
+            <label>Horário previsto<input name="time" type="time" required /></label>
             <label className="full">Orientação para a execução<textarea name="guidance" placeholder="Descreva o que precisa ser verificado ou realizado no local." /></label>
           </div>
-          <div className="modal-actions"><button type="button" onClick={() => setCreating(false)}>Cancelar</button><button className="primary" type="submit">Criar atividade</button></div>
-        </form>
+          <div className="modal-actions"><button type="button" disabled={creatingBusy} onClick={closeCreate}>Cancelar</button><button className="primary" type="submit" disabled={creatingBusy}>{creatingBusy ? "Criando…" : "Criar atividade"}</button></div>
+        </form>}
       </Modal>}
       {currentCard && (
         <VisitModal
-          key={currentCard.id}
+          // Se outra pessoa mudar a etapa, o formulário recomeça com o estado do servidor.
+          key={`${currentCard.id}-${currentCard.status}-${currentCard.movements?.length ?? 0}`}
           visit={currentCard}
+          initialStatus={selectedStatus}
           close={closeCard}
-          save={(updated) => {
-            saveCard(currentCard, updated);
-            setStage(updated.status);
-            closeCard();
-            notify(updated.status === "done"
-              ? updated.occurrence ? "Ocorrência concluída" : "Visita aprovada"
-              : "Cartão atualizado neste navegador");
+          save={async (updated, keepOpen) => {
+            const message = updated.survey && updated.survey.token !== currentCard.survey?.token ? "Link da pesquisa gerado"
+              : updated.status === "done" && currentCard.status !== "done" ? updated.occurrence ? "Cartão concluído" : "Visita aprovada"
+                : updated.status !== currentCard.status ? `Cartão movido para ${stageLabel(updated.status)}` : "Cartão atualizado";
+            const saved = await saveCard(currentCard, updated, message);
+            if (saved && !keepOpen) {
+              setStage(updated.status);
+              closeCard();
+            }
+            return saved;
           }}
         />
       )}
     </section>
   );
 }
+function canMoveVisit(visit: Visit, status: string) {
+  if (status === visit.status) return true;
+  if (status === "waiting") return visit.status !== "done";
+  if (visit.status === "waiting") {
+    const history = visit.movements ?? [];
+    const last = history[history.length - 1];
+    return status === (last?.to === "waiting" ? last.from : visit.report ? "analysis" : visit.checkedIn ? "progress" : "planned");
+  }
+  if (status === "done") return visit.status === "analysis" && Boolean(visit.report || visit.occurrence);
+  return visit.kind === "Ocorrência" && ((visit.status === "planned" && status === "progress")
+    || (["planned", "progress"].includes(visit.status) && status === "analysis"));
+}
+
 function VisitModal({
   visit,
+  initialStatus,
   close,
   save,
 }: {
   visit: Visit;
+  initialStatus?: string;
   close: () => void;
-  save: (v: Visit) => void;
+  save: (v: Visit, keepOpen?: boolean) => Promise<boolean>;
 }) {
   const [tech, setTech] = useState(visit.tech),
     [time, setTime] = useState(visit.time),
-    [status, setStatus] = useState(visit.status),
+    [status, setStatus] = useState(initialStatus && canMoveVisit(visit, initialStatus) ? initialStatus : visit.status),
     [waitingReason, setWaitingReason] = useState(visit.waitingReason ?? ""),
     [guidance, setGuidance] = useState(visit.guidance ?? "");
   const [surveyShared, setSurveyShared] = useState(false);
   const staff = useContext(StaffContext);
+  const locked = !demo && Boolean(visit.checkedIn || visit.report || visit.occurrence);
+  // Uma visita sem responsável ativo pode mudar de mãos até o envio, mesmo depois do check-in.
+  const orphan = !staff.some((person) => person.name === visit.tech);
+  const techLocked = locked && !(orphan && !visit.report && !visit.occurrence);
+  // Se outra pessoa mudar o cartão com o formulário aberto, o campo intocado acompanha
+  // o servidor e o campo editado aqui pede uma decisão antes de salvar.
+  const server = { tech: visit.tech, time: visit.time, guidance: visit.guidance ?? "", waitingReason: visit.waitingReason ?? "" };
+  const [base, setBase] = useState(server);
+  const local = { tech, time, guidance, waitingReason };
+  const setters = { tech: setTech, time: setTime, guidance: setGuidance, waitingReason: setWaitingReason };
+  const moved = (Object.keys(server) as (keyof typeof server)[]).filter((field) => server[field] !== base[field]);
+  const disputed = moved.filter((field) => local[field] !== base[field] && local[field].trim() !== server[field]);
+  const adoptServer = () => { moved.forEach((field) => setters[field](server[field])); setBase(server); };
+  useEffect(() => { if (moved.length && !disputed.length) adoptServer(); }, [moved.join(), disputed.join()]);
+  const changed = status !== visit.status || tech !== visit.tech || time !== visit.time
+    || guidance.trim() !== (visit.guidance ?? "") || (status === "waiting" && waitingReason.trim() !== (visit.waitingReason ?? ""));
   const saveChanges = (nextStatus: string) => {
     if (nextStatus === "waiting" && !waitingReason.trim()) return;
-    save({
+    void save({
       ...visit, tech, time, status: nextStatus,
       waitingReason: nextStatus === "waiting" ? waitingReason.trim() : undefined,
       guidance: guidance.trim(),
@@ -2023,50 +2397,66 @@ function VisitModal({
       </details>}
       {["analysis", "done"].includes(visit.status) && visit.report && !visit.occurrence && (
         <section className="survey-manager-card">
-          <div><span className="eyebrow">PÓS-VISITA</span><h3>Pesquisa do cliente</h3><p>Gere um link separado para o gestor do mercado responder. O técnico não participa desta avaliação.</p></div>
-          {visit.survey ? (() => { const link = `${window.location.origin}#pesquisa/${visit.survey.token}`; return <div className="survey-link-box">{visit.survey.stars && <strong>Resposta recebida: {visit.survey.stars} {visit.survey.stars === 1 ? "estrela" : "estrelas"} · nota interna {visit.survey.stars * 2}/10</strong>}<button type="button" className="secondary survey-share-button" onClick={() => { setSurveyShared(true); void navigator.clipboard?.writeText(link); }}> <Icon name="arrow" /> {surveyShared ? "Link copiado" : "Compartilhar pesquisa"}</button>{surveyShared && <><small>Link da pesquisa copiado para a área de transferência.</small><code>{link}</code><a className="survey-open-link" href={link}>Abrir pesquisa pública</a></>}</div>; })() : <button type="button" className="primary" onClick={() => save({ ...visit, survey: { token: Math.random().toString(36).slice(2, 10), createdAt: new Date().toISOString() } })}>Gerar link para o cliente</button>}
+          <div><h3>Pesquisa do cliente</h3></div>
+          {visit.survey && surveyExpired(visit.survey) ? <p>O link anterior venceu sem resposta.</p> : null}
+          {visit.survey && !surveyExpired(visit.survey) ? (() => { const link = `${window.location.origin}#pesquisa/${visit.survey.token}`; return <div className="survey-link-box">{visit.survey.stars && <strong>Resposta recebida: {visit.survey.stars} {visit.survey.stars === 1 ? "estrela" : "estrelas"} · nota interna {visit.survey.stars * 2}/10</strong>}<button type="button" className="secondary survey-share-button" onClick={() => { setSurveyShared(true); void navigator.clipboard?.writeText(link); }}> <Icon name="arrow" /> {surveyShared ? "Link copiado" : "Compartilhar pesquisa"}</button>{surveyShared && <><small>Link da pesquisa copiado para a área de transferência.</small><code>{link}</code><a className="survey-open-link" href={link}>Abrir pesquisa pública</a></>}</div>; })() : <button type="button" className="primary" onClick={() => void save({ ...visit, survey: { token: crypto.randomUUID(), createdAt: new Date().toISOString() } }, true)}>{visit.survey ? "Gerar novo link" : "Gerar link para o cliente"}</button>}
         </section>
       )}
       <section className="board-edit-fields" aria-label="Gerenciar cartão">
       <h3>Gerenciar cartão</h3>
       <div className="form-grid">
         <label className="full">Mover para a etapa
-          <select value={status} onChange={(e) => setStatus(e.target.value)}>
-            {columns.filter((column) => column.id !== "done" || visit.status === "done").map((column) => <option key={column.id} value={column.id}>{column.title}</option>)}
+          <select value={status} onChange={(e) => setStatus(e.target.value)} aria-describedby="stage-help">
+            {columns.filter((column) => (column.id !== "done" || visit.status === "done")
+              && (demo || canMoveVisit(visit, column.id))).map((column) => <option key={column.id} value={column.id}>{column.title}</option>)}
           </select>
         </label>
+        <p id="stage-help" className="full activity-period-help">Só aparecem as etapas permitidas agora. A aprovação fica disponível quando o cartão está em revisão.</p>
         {status === "waiting" && (
           <label className="full">Motivo da espera (obrigatório)
-            <textarea value={waitingReason} onChange={(event) => setWaitingReason(event.target.value)} placeholder="Ex.: aguardando retorno da manutenção do mercado" />
+            <textarea value={waitingReason} maxLength={2000} required autoFocus={initialStatus === "waiting"} onChange={(event) => setWaitingReason(event.target.value)} placeholder="Ex.: aguardando retorno da manutenção do mercado" />
           </label>
         )}
         <label>
           Técnico responsável
-          <select value={tech} onChange={(e) => setTech(e.target.value)}>
+          <select disabled={techLocked} value={tech} onChange={(e) => setTech(e.target.value)} aria-describedby={techLocked ? "locked-help" : undefined}>
+            {orphan && <option value={visit.tech}>{visit.tech} (inativo)</option>}
             {staff.map((s) => (
               <option key={s.id}>{s.name}</option>
             ))}
           </select>
         </label>
         <label>
-          Horário limite
-          <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+          Horário previsto
+          <input type="time" disabled={locked} value={time} onChange={(e) => setTime(e.target.value)} aria-describedby={locked ? "locked-help" : undefined} />
         </label>
+        {locked && <p id="locked-help" className="full activity-period-help">{techLocked ? "Técnico e horário ficam fixos depois do check-in ou do registro."
+          : "O responsável foi desativado. Escolha outro técnico para continuar a visita de onde parou."}</p>}
         <label className="full">
           Observação para o técnico
-          <textarea value={guidance} onChange={(event) => setGuidance(event.target.value)} placeholder="Adicione uma orientação para o atendimento" />
+          <textarea value={guidance} maxLength={2000} disabled={locked && !!visit.report} onChange={(event) => setGuidance(event.target.value)} placeholder="Adicione uma orientação para o atendimento" />
         </label>
       </div>
+      {!!disputed.length && <div className="edit-conflict" role="alert">
+        <p>Outra pessoa alterou este cartão enquanto você editava. Agora consta: {disputed.map((field) => `${{ tech: "técnico", time: "horário", guidance: "observação", waitingReason: "motivo da espera" }[field]} “${server[field] || "vazio"}”`).join("; ")}.</p>
+        <button type="button" className="secondary" onClick={adoptServer}>Usar a versão atual</button>
+        <button type="button" className="secondary" onClick={() => setBase(server)}>Manter o que escrevi</button>
+      </div>}
       <div className="modal-actions">
-        <button onClick={close}>Cancelar</button>
-        {visit.status === "analysis" && status === "analysis" && <button onClick={() => saveChanges("done")}>{visit.correction || visit.kind === "Solicitação da loja" ? "Aprovar solicitação" : visit.occurrence ? "Concluir ocorrência" : "Aprovar visita"}</button>}
-        <button className="primary" disabled={status === "waiting" && !waitingReason.trim()} onClick={() => saveChanges(status)}>
+        <button type="button" onClick={close}>Cancelar</button>
+        {!disputed.length && visit.status === "analysis" && status === "analysis" && canMoveVisit(visit, "done") && <button type="button" onClick={() => saveChanges("done")}>{visit.correction || visit.kind === "Solicitação da loja" ? "Aprovar solicitação" : visit.occurrence ? "Concluir ocorrência" : "Aprovar visita"}</button>}
+        <button type="button" className="primary" disabled={!changed || !!disputed.length || (status === "waiting" && !waitingReason.trim())} onClick={() => saveChanges(status)}>
           Salvar alterações
         </button>
       </div>
       </section>
-      {visit.report ? <VisitReportSummary report={visit.report} collapsed /> :
-        visit.draft && <VisitReportSummary report={visit.draft} collapsed partial />}
+      {visit.report ? <VisitReportSummary visitId={visit.id} stars={visit.survey?.stars} code={visit.code} report={visit.report} collapsed /> :
+        visit.draft && <VisitReportSummary visitId={visit.id} code={visit.code} report={visit.draft} collapsed partial />}
+      {visit.addenda?.map((entry) => <details className="board-record" key={entry.correctionId}>
+        <summary>Adendo · {dateTime(entry.at)}</summary>
+        <p>{entry.reason}</p>
+        <VisitReportSummary visitId={visit.id} code={visit.code} report={entry.report} />
+      </details>)}
       {!!visit.movements?.length && (
         <section className="board-history" aria-label="Movimentações do gestor">
           <header className="board-history-heading">
@@ -2095,23 +2485,27 @@ function VisitModal({
   );
 }
 
-function VisitReportSummary({ report, collapsed = false, partial = false, showClientEvaluation = true }: {
+function VisitReportSummary({ visitId, stars, report, code, collapsed = false, partial = false, showClientEvaluation = true }: {
+  visitId: number;
+  stars?: number;
+  code: string;
   report: VisitReport;
   collapsed?: boolean;
   partial?: boolean;
   showClientEvaluation?: boolean;
 }) {
+  const geo = useContext(ClientContext).find((client) => client.code === code)?.geo;
   return (
     <details className="board-record" open={collapsed ? undefined : true}>
       <summary><span>{partial ? "Registro parcial do técnico" : "Registro enviado pelo técnico"}</span><Icon name="chevron" size={16} /></summary>
       <div className="info-grid">
         <Info l={partial ? "Último salvamento" : "Enviado em"} v={new Date(report.sentAt).toLocaleString("pt-BR")} />
-        <Info l="Temperatura medida" v={`${report.temperature} °C`} />
+        {report.temperature && <Info l="Temperatura medida" v={`${report.temperature} °C`} />}
         {!report.checks && <Info l="Limpeza e conservação adequadas" v={report.clean} />}
         {report.coldNote && <Info l="Justificativa da temperatura" v={report.coldNote} />}
         {report.stockIssue && <Info l="Ocorrência no estoque" v={report.stockIssue} />}
-        <Info l="Lote" v={report.lot} />
-        <Info l="Validade" v={report.expiry.split("-").reverse().join("/")} />
+        {report.lot && <Info l="Lote" v={report.lot} />}
+        {report.expiry && <Info l="Validade" v={report.expiry.split("-").reverse().join("/")} />}
         {!report.checks && productionChecks.map((label, index) => <Info key={label} l={label} v={report.production[index] ?? "Sem resposta"} />)}
         {report.checks?.map((check) => (
           <div className="info" key={check.question}>
@@ -2119,19 +2513,20 @@ function VisitReportSummary({ report, collapsed = false, partial = false, showCl
             <b>{check.answer}</b>
             {check.answer === "Desvio" && <>
               <p>{check.note}</p>
-              {check.photo && <img className="field-evidence" src={check.photo} alt={`Evidência de desvio: ${check.question}`} />}
+              {(check.photos ?? (check.photo ? [check.photo] : [])).map((photo, index) =>
+                <Foto key={index} visita={visitId} foto={photo} geo={geo} alt={`Evidência de desvio ${index + 1}: ${check.question}`} />)}
             </>}
           </div>
         ))}
-        <Info l="Evidências" v={`${report.evidenceCount} de 3 selecionadas na demonstração`} />
+        <Info l="Evidências" v={`${report.evidenceCount} fotos registradas`} />
         {report.feedback && <Info l="Relato da loja" v={report.feedback} />}
-        {report.photos?.map((photo, index) => photo && <img key={index} className="field-evidence" src={photo} alt={["Freezer e armazenagem", "Produto em processo", "Produto final exposto"][index]} />)}
+        {report.photos?.map((photo, index) => photo && <Foto key={index} visita={visitId} foto={photo} geo={geo} alt={["Freezer e armazenagem", "Produto em processo"][index] ?? "Produto final exposto"} />)}
         {showClientEvaluation && <>
-          <Info l="Responsável na loja" v={`${report.confirmation.name} · ${report.confirmation.role}`} />
-          <Info l="Chegou no horário?" v={report.confirmation.punctual} />
-          <Info l="Permaneceu até o fim?" v={report.confirmation.stayed} />
-          <Info l="Satisfeito com o atendimento?" v={report.confirmation.satisfied} />
-          <Info l="Nota do atendimento" v={report.satisfactionStars ? `${report.satisfactionStars} estrelas · ${report.satisfactionStars * 2}/10` : "Não informada"} />
+          {report.confirmation.name && <Info l="Responsável na loja" v={`${report.confirmation.name} · ${report.confirmation.role}`} />}
+          {report.confirmation.punctual && <Info l="Chegou no horário?" v={report.confirmation.punctual} />}
+          {report.confirmation.stayed && <Info l="Permaneceu até o fim?" v={report.confirmation.stayed} />}
+          {report.confirmation.satisfied && <Info l="Satisfeito com o atendimento?" v={report.confirmation.satisfied} />}
+          {stars && <Info l="Nota do atendimento" v={`${stars} ${stars === 1 ? "estrela" : "estrelas"} · ${stars * 2}/10`} />}
         </>}
       </div>
     </details>
@@ -2144,18 +2539,24 @@ function Reports({ visits, notify }: { visits: Visit[]; notify: (s: string) => v
   const [end, setEnd] = useState("");
   const [technician, setTechnician] = useState("");
   const [kind, setKind] = useState("");
+  const [client, setClient] = useState("");
+  const reportClients = [...new Set(visits.map((visit) => visit.client))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  // Inclui técnicos que já não estão ativos, para não esconder registros antigos.
+  const reportTechnicians = [...new Set([...staff.map((person) => person.name), ...visits.map((visit) => visit.tech)])]
+    .filter(Boolean).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const filtered = !!(start || end || technician || kind || client);
   const invalidDates = !!start && !!end && start > end;
   const records = visits.filter((visit) => {
     const timestamp = visit.report?.sentAt ?? visit.occurrence?.createdAt;
     if (!timestamp || invalidDates) return false;
-    const date = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(new Date(timestamp));
-    return (!start || date >= start) && (!end || date <= end) &&
+    const date = fieldDate(timestamp);
+    return !!date && (!client || visit.client === client) && (!start || date >= start) && (!end || date <= end) &&
       (!technician || visit.tech === technician) &&
       (!kind || kind === (visit.occurrence ? "occurrence" : "report"));
   });
   const rows = [
-    ["ID", "Visita vinculada", "Tipo", "Loja", "Técnico responsável", "Etapa", "Data e hora", "Registro", "Estado inicial ou pendência", "Intervenção", "Resultado", "Temperatura (°C)", "Lote", "Validade"],
-    ...records.map((visit) => [
+    ["ID", "Visita vinculada", "Tipo", "Loja", "Técnico responsável", "Etapa", "Data e hora", "Registro", "Estado inicial ou pendência", "Intervenção", "Resultado", "Temperatura (°C)", "Lote", "Validade", "Respostas", "Desvios", "Adendos", "Origem dos valores"],
+    ...records.map((visit) => { const report = currentReport(visit); return [
       String(visit.id), String(visit.occurrence?.visitId ?? ""), visit.occurrence ? visit.kind : "Visita",
       visit.client, visit.tech,
       columns.find((column) => column.id === visit.status)?.title ?? visit.status,
@@ -2164,10 +2565,14 @@ function Reports({ visits, notify }: { visits: Visit[]; notify: (s: string) => v
       visit.need ?? "",
       visit.occurrence?.intervention?.action ?? "",
       visit.occurrence?.intervention?.outcome ?? "",
-      visit.report?.temperature ?? "",
-      visit.report?.lot ?? "",
-      visit.report?.expiry ?? "",
-    ]),
+      report?.temperature ?? "",
+      report?.lot ?? "",
+      report?.expiry ?? "",
+      String(report?.checks?.length ?? ""),
+      report ? String(report.checks?.filter((check) => check.answer === "Desvio").length ?? 0) : "",
+      report ? String(visit.addenda?.length ?? 0) : "",
+      report ? visit.addenda?.length ? "Último adendo" : "Relatório original" : "",
+    ]; }),
   ];
   const exportCsv = () => {
     const quote = (value: string) => {
@@ -2181,59 +2586,73 @@ function Reports({ visits, notify }: { visits: Visit[]; notify: (s: string) => v
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  const photos = useContext(FotosContext);
   const [printing, setPrinting] = useState(false);
   const auditRef = useRef<HTMLElement>(null);
   const print = async () => {
     setPrinting(true);
     try {
+      await photos.garantir(records);
+      await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
       await Promise.allSettled(Array.from(auditRef.current?.querySelectorAll("img") ?? [], (img) => img.decode()));
       window.print();
     } catch {
-      notify("Não foi possível abrir a impressão.");
+      notify("Não foi possível carregar todas as fotos para a impressão. Tente novamente.");
     } finally {
       setPrinting(false);
     }
   };
   return (
     <>
-      <Head kicker="QUALIDADE E OPERAÇÕES" title="Relatórios de campo" text="Filtre os registros e consulte os detalhes da auditoria.">
-        <button className="secondary" disabled={!records.length} onClick={exportCsv}>Baixar CSV</button>
-        <button className="primary" disabled={!records.length || printing} onClick={() => void print()}>Imprimir / Salvar PDF</button>
+      <Head title="Relatórios de campo">
+        <button type="button" className="secondary" disabled={!records.length} onClick={exportCsv}>Baixar CSV</button>
+        <button type="button" className="primary" disabled={!records.length || printing} onClick={() => void print()}>{printing ? "Carregando fotos…" : "Imprimir / Salvar PDF"}</button>
       </Head>
       <section className="card report-filters" aria-label="Filtros de registros">
-        <label>Data inicial<input type="date" value={start} onChange={(event) => setStart(event.target.value)} /></label>
-        <label>Data final<input type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
+        <label>Data inicial<input type="date" value={start} max={end || undefined} aria-invalid={invalidDates} onChange={(event) => setStart(event.target.value)} /></label>
+        <label>Data final<input type="date" value={end} min={start || undefined} aria-invalid={invalidDates} onChange={(event) => setEnd(event.target.value)} /></label>
         <label>Técnico
           <select value={technician} onChange={(event) => setTechnician(event.target.value)}>
             <option value="">Todos</option>
-            {staff.map((person) => <option key={person.id}>{person.name}</option>)}
+            {reportTechnicians.map((name) => <option key={name}>{name}</option>)}
+          </select>
+        </label>
+        <label>Cliente
+          <select value={client} onChange={(event) => setClient(event.target.value)}>
+            <option value="">Todos</option>
+            {reportClients.map((name) => <option key={name}>{name}</option>)}
           </select>
         </label>
         <label>Tipo de registro
           <select value={kind} onChange={(event) => setKind(event.target.value)}>
             <option value="">Todos</option>
             <option value="report">Checklist de visita</option>
-            <option value="occurrence">Ocorrência</option>
+            <option value="occurrence">Ocorrências e solicitações</option>
           </select>
         </label>
+        <p className="report-filter-summary" role="status">
+          {records.length} {records.length === 1 ? "registro" : "registros"} no recorte
+          {filtered && <button type="button" className="link-btn" onClick={() => { setStart(""); setEnd(""); setTechnician(""); setKind(""); setClient(""); }}>Limpar filtros</button>}
+        </p>
       </section>
       {records.length ? <section className="audit-report" ref={auditRef}>
         <header className="audit-heading">
           <small>Sabor e Arte</small>
           <h2>Auditoria de campo</h2>
-          <p>{records.length} registros · {technician || "Todos os técnicos"} · {kind === "report" ? "Checklists" : kind === "occurrence" ? "Ocorrências e solicitações" : "Todos os tipos"}</p>
+          <p>{records.length} registros · {client || "Todos os clientes"} · {technician || "Todos os técnicos"} · {kind === "report" ? "Checklists" : kind === "occurrence" ? "Ocorrências e solicitações" : "Todos os tipos"}</p>
           <p>{start ? `De ${start.split("-").reverse().join("/")}` : "Sem data inicial"} · {end ? `Até ${end.split("-").reverse().join("/")}` : "Sem data final"}</p>
         </header>
         {records.map((visit) => <AuditRecord key={visit.id} visit={visit} />)}
       </section> : <section className="card report-results">
         {invalidDates ? <p role="alert">A data final precisa ser igual ou posterior à data inicial.</p> :
-          <p>Nenhum checklist enviado ou ocorrência encontrada neste recorte.</p>}
+          <p>{visits.some((visit) => recordDate(visit)) ? "Nenhum checklist enviado ou ocorrência encontrada neste recorte." : "Ainda não há checklists enviados nem ocorrências registradas."}</p>}
       </section>}
     </>
   );
 }
 
 function AuditRecord({ visit }: { visit: Visit }) {
+  const geo = useContext(ClientContext).find((client) => client.code === visit.code)?.geo;
   const report = visit.report;
   const event = visit.occurrence;
   const checks = report?.checks ?? [];
@@ -2270,15 +2689,25 @@ function AuditRecord({ visit }: { visit: Visit }) {
           <div className="audit-check" key={check.question}>
             <p><b>{check.answer}</b> · {check.question}</p>
             {check.note && <p>{check.note}</p>}
-            {check.photo && <img className="field-evidence" src={check.photo} alt={`Foto de evidência: ${check.question}`} />}
+            {(check.photos ?? (check.photo ? [check.photo] : [])).map((photo, index) =>
+              <Foto key={index} visita={visit.id} foto={photo} geo={geo} alt={`Foto de evidência ${index + 1}: ${check.question}`} />)}
           </div>
         )) : <p>Sem respostas detalhadas no formato atual.</p>}
         {!checks.length && report.production.map((answer, index) => <p key={index}>{productionChecks[index]} · {answer}</p>)}
         <div className="audit-photos">{report.photos?.map((photo, index) => photo && <figure key={index}>
-          <img className="field-evidence" src={photo} alt={["Armazenagem", "Produção", "Produto final"][index]} />
-          <figcaption>{["Armazenagem", "Produção", "Produto final"][index]}</figcaption>
+          <Foto visita={visit.id} foto={photo} geo={geo} alt={["Armazenagem", "Produção"][index] ?? "Produto final"} />
+          <figcaption>{["Armazenagem", "Produção"][index] ?? "Produto final"}</figcaption>
         </figure>)}</div>
         {!report.photos?.some(Boolean) && report.evidenceCount > 0 && <p>O registro informa {report.evidenceCount} fotos selecionadas. Arquivos indisponíveis.</p>}
+      </section>}
+      {!!visit.addenda?.length && <section className="audit-notes">
+        <h4>Adendos ao relatório original</h4>
+        {visit.addenda.map((entry) => <div className="audit-check" key={entry.correctionId}>
+          <p><b>{dateTime(entry.at)}</b> · {visitModules.find((item) => item.id === entry.moduleId)?.title ?? "Atividade"}</p>
+          <p><b>Motivo</b> {entry.reason}</p>
+          <p>Temperatura {entry.report.temperature || "—"} °C · Lote {entry.report.lot || "—"} · {entry.report.checks?.filter((check) => check.answer === "Desvio").length ?? 0} desvio(s)</p>
+          {entry.report.checks?.filter((check) => check.answer === "Desvio").map((check) => <p key={check.question}>Desvio · {check.question}{check.note ? ` · ${check.note}` : ""}</p>)}
+        </div>)}
       </section>}
       {!!visit.modules?.length && <section className="audit-notes">
         <h4>Atividades salvas</h4>
@@ -2303,25 +2732,33 @@ const demoProducts = [
 ];
 if (EMPTY_MVP) demoProducts.length = 0;
 
-function Products({ notify }: { notify: (s: string) => void }) {
-  const [products, setProducts] = useDemoList("sabor-e-arte.products", demoProducts);
+function Products({ products, setProducts }: {
+  products: string[][];
+  setProducts: (update: SetStateAction<string[][]>, message?: string, confirm?: () => void) => Promise<boolean>;
+}) {
   const [creating, setCreating] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const pendingName = useRef("");
+  const createdName = pendingName.current && products.some((product) => product[0] === pendingName.current) ? pendingName.current : "";
+  useEffect(() => { if (createdName) { pendingName.current = ""; setCreating(false); } }, [createdName]);
   const [selected, setSelected] = useState<string[] | null>(null);
   return (
     <>
       <Head
-        kicker="FICHAS TÉCNICAS"
         title="Produtos e parâmetros"
-        text="Padronização de fermentação, corte, telagem e forneamento."
       >
-        <button className="primary" onClick={() => setCreating(true)}>
+        <button type="button" className="primary" onClick={() => setCreating(true)}>
           <Icon name="plus" />
           Nova ficha
         </button>
       </Head>
+      {!products.length && <div className="card empty-state" role="status">
+        <b>Nenhuma ficha técnica cadastrada</b>
+        <p>Cadastre a primeira ficha para padronizar o preparo nas lojas.</p>
+      </div>}
       <div className="product-grid">
         {products.map((p) => (
-          <button className="card product-card" key={p[0]} onClick={() => setSelected(p)}>
+          <button type="button" className="card product-card" key={p[0]} onClick={() => setSelected(p)} aria-haspopup="dialog">
             <span>
               <Icon name="product" />
             </span>
@@ -2337,39 +2774,55 @@ function Products({ notify }: { notify: (s: string) => void }) {
       {selected && <Modal title={selected[0]} close={() => setSelected(null)}>
         <div className="info-grid"><Info l="Forneamento" v={selected[1]} /><Info l="Preparo" v={selected[2]} /></div>
       </Modal>}
-      {creating && <Modal title="Nova ficha técnica" close={() => setCreating(false)}>
-        <form onSubmit={(event) => {
+      {creating && <Modal title="Nova ficha técnica" close={() => { if (!busy) setCreating(false); }}>
+        <form onSubmit={async (event) => {
           event.preventDefault();
+          if (busy) return;
           const fields = new FormData(event.currentTarget);
           const name = String(fields.get("name") ?? "").trim();
           const notes = String(fields.get("notes") ?? "").trim();
           if (!name || !notes) return;
-          setProducts((current) => [...current, [name, `${fields.get("temperature")} °C · ${fields.get("minutes")} min`, notes]]);
-          setCreating(false);
-          notify("Ficha técnica cadastrada");
+          setBusy(true);
+          pendingName.current = name;
+          await setProducts((current) => current.some((product) => product[0] === name) ? current
+            : [...current, [name, `${fields.get("temperature")} °C · ${fields.get("minutes")} min`, notes]], "Ficha técnica cadastrada");
+          setBusy(false);
         }}>
           <div className="form-grid">
             <label className="full">Produto<input name="name" required onInput={(event) => {
               const field = event.currentTarget;
-              field.setCustomValidity(!field.value.trim() ? "Informe o produto." : products.some((product) => product[0].toLowerCase() === field.value.trim().toLowerCase()) ? "Já existe uma ficha com esse nome." : "");
+              field.setCustomValidity(!field.value.trim() ? "Informe o produto." : products.some((product) => product[0].toLowerCase() === field.value.trim().toLowerCase() && product[0] !== pendingName.current) ? "Já existe uma ficha com esse nome." : "");
             }} /></label>
             <label>Temperatura (°C)<input name="temperature" type="number" min="1" required /></label>
             <label>Tempo (min)<input name="minutes" type="number" min="1" required /></label>
             <label className="full">Orientações de preparo<textarea name="notes" required onInput={(event) => event.currentTarget.setCustomValidity(event.currentTarget.value.trim() ? "" : "Informe o preparo.")} /></label>
           </div>
-          <div className="modal-actions"><button type="button" onClick={() => setCreating(false)}>Cancelar</button><button className="primary" type="submit">Salvar ficha</button></div>
+          <div className="modal-actions"><button type="button" disabled={busy} onClick={() => setCreating(false)}>Cancelar</button><button className="primary" type="submit" disabled={busy}>{busy ? "Salvando…" : "Salvar ficha"}</button></div>
         </form>
       </Modal>}
     </>
   );
 }
 
-function ChecklistSettings({ config, save }: { config: ChecklistConfig; save: (config: ChecklistConfig) => void }) {
+function ChecklistSettings({ config, save, close }: { config: ChecklistConfig; save: (config: ChecklistConfig) => Promise<void>; close: () => void }) {
   const [draft, setDraft] = useState(() => JSON.parse(JSON.stringify(config)) as ChecklistConfig);
   const [activeModule, setActiveModule] = useState<number | null>(null);
-  const modules = visitModules.filter((module) => (draft[module.id] ?? []).length);
-  return <form onSubmit={(event) => { event.preventDefault(); save(draft); }}>
-    <p className="settings-help">Personalize as perguntas exibidas em campo. Use uma pergunta objetiva e uma orientação prática para reduzir respostas automáticas.</p>
+  const [busy, setBusy] = useState(false);
+  // Módulos com perguntas na jornada do técnico. O encerramento (4) e as fotos (6)
+  // não exibem perguntas; um módulo esvaziado continua editável.
+  const modules = visitModules.filter((module) => [1, 2, 3, 5].includes(module.id));
+  const changed = JSON.stringify(draft) !== JSON.stringify(config);
+  // Versão que estava na tela ao começar a edição. Se outra pessoa salvar antes, a gestão decide.
+  const [base, setBase] = useState(config);
+  const disputed = JSON.stringify(base) !== JSON.stringify(config) && changed;
+  return <form onSubmit={async (event) => {
+    event.preventDefault();
+    if (busy || !changed || disputed) return;
+    setBusy(true);
+    await save(draft);
+    setBusy(false);
+  }}>
+    <p className="settings-help">Escreva cada pergunta de modo que “Conforme” seja sempre o resultado bom. Personalize as perguntas exibidas em campo. Use uma pergunta objetiva e uma orientação prática para reduzir respostas automáticas.</p>
     <div className="checklist-editor">
       {activeModule === null ? <div className="checklist-module-list">
         <p className="checklist-section-label">Selecione um módulo para editar suas perguntas</p>
@@ -2378,7 +2831,7 @@ function ChecklistSettings({ config, save }: { config: ChecklistConfig; save: (c
         </button>)}
       </div> : <div className="checklist-module-detail">
         <button type="button" className="checklist-back" onClick={() => setActiveModule(null)}>← Voltar para módulos</button>
-        <div className="checklist-detail-head"><div><span className="eyebrow">MÓDULO</span><h3>{modules.find((module) => module.id === activeModule)?.title}</h3></div><small>{(draft[activeModule] ?? []).length} perguntas</small></div>
+        <div className="checklist-detail-head"><div><h3>{modules.find((module) => module.id === activeModule)?.title}</h3></div><small>{(draft[activeModule] ?? []).length} perguntas</small></div>
         {(draft[activeModule] ?? []).map((question, index) => <fieldset key={`${activeModule}-${index}`}>
           <legend>Pergunta {index + 1}</legend>
           <div className="checklist-editor-row">
@@ -2390,7 +2843,12 @@ function ChecklistSettings({ config, save }: { config: ChecklistConfig; save: (c
         <button type="button" className="secondary checklist-add" onClick={() => setDraft((current) => ({ ...current, [activeModule]: [...(current[activeModule] ?? []), ["Nova pergunta", "Explique ao profissional o que deve ser observado no local."]] }))}><Icon name="plus" /> Adicionar pergunta</button>
       </div>}
     </div>
-    <div className="modal-actions"><button type="button" onClick={() => save(config)}>Cancelar</button><button className="primary" type="submit">Salvar perguntas</button></div>
+    {disputed && <div className="edit-conflict" role="alert">
+      <p>Outra pessoa salvou o checklist enquanto você editava. Manter a sua edição substitui as perguntas dela.</p>
+      <button type="button" className="secondary" onClick={() => { setDraft(JSON.parse(JSON.stringify(config))); setBase(config); }}>Usar a versão atual</button>
+      <button type="button" className="secondary" onClick={() => setBase(config)}>Manter a minha edição</button>
+    </div>}
+    <div className="modal-actions"><button type="button" onClick={close} disabled={busy}>Cancelar</button><button className="primary" type="submit" disabled={busy || !changed || disputed}>{busy ? "Salvando…" : "Salvar perguntas"}</button></div>
   </form>;
 }
 
@@ -2434,16 +2892,47 @@ function Modal({
   children: React.ReactNode;
 }) {
   const [closing, requestClose] = useSurfaceClose(close, "--modal-close-duration");
+  const dialog = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(requestClose);
+  closeRef.current = requestClose;
+  useEffect(() => {
+    const node = dialog.current;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!node) return;
+    const targets = () => Array.from(node.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex="0"]',
+    )).filter((item) => item.getClientRects().length);
+    const activeDialog = () => !node.closest("[inert]") && Array.from(document.querySelectorAll(".modal[role=dialog]")).slice(-1)[0] === node;
+    targets()[0]?.focus();
+    const onFocus = (event: FocusEvent) => {
+      if (activeDialog() && event.target instanceof Node && !node.contains(event.target)) targets()[0]?.focus();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (!activeDialog() || event.defaultPrevented) return;
+      if (event.key === "Escape") { event.preventDefault(); closeRef.current(); return; }
+      if (event.key !== "Tab") return;
+      const items = targets();
+      const first = items[0], last = items[items.length - 1];
+      if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("focusin", onFocus);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("focusin", onFocus);
+      trigger?.focus();
+    };
+  }, []);
   return (
     <>
       <div className={`overlay modal-overlay motion-backdrop ${blurBackdrop ? "settings-backdrop" : ""}`} data-closing={closing} onClick={requestClose} />
-      <div className={`modal motion-modal ${mobileBoard ? "board-mobile-modal" : ""}`} data-closing={closing} inert={closing} role="dialog" aria-modal="true" aria-label={title}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") requestClose();
-        }}>
+      <div ref={dialog} className={`modal motion-modal ${mobileBoard ? "board-mobile-modal" : ""}`} data-closing={closing} inert={closing} role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">
           <h2>{title}</h2>
-          <button onClick={requestClose} aria-label="Fechar janela" autoFocus>
+          <button onClick={requestClose} aria-label="Fechar janela">
             <Icon name="close" />
           </button>
         </div>
@@ -2489,8 +2978,70 @@ function scheduledDay(label: string, today: string) {
   return legacy ? `${today.slice(0, 4)}-06-${legacy[1].padStart(2, "0")}` : label;
 }
 
-function RouteCalendar({ visits, people, initialTechnician, onOpenVisit }: {
+const moduleTitle = (id: number) => visitModules.find((module) => module.id === id)?.title ?? "Atividade";
+const statusTitle = (status: string) => columns.find((column) => column.id === status)?.title ?? status;
+
+function useOnline() {
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const up = () => setOnline(true);
+    const down = () => setOnline(false);
+    window.addEventListener("online", up);
+    window.addEventListener("offline", down);
+    return () => {
+      window.removeEventListener("online", up);
+      window.removeEventListener("offline", down);
+    };
+  }, []);
+  return online;
+}
+
+function ConnectionState({ remote, className = "" }: { remote: boolean; className?: string }) {
+  const online = useOnline();
+  return <div className={`tech-sync ${className}`} data-offline={remote && !online} role="status">
+    <i></i>
+    {!remote ? "Demonstração" : online ? "Conectado" : "Sem conexão"}
+  </div>;
+}
+
+function LocationNotice({ gate }: { gate: ReturnType<typeof useLocationGate> }) {
+  if (gate.ready) return null;
+  return <div className="location-notice" role="status">
+    {gate.status === "checking" ? <p>Obtendo sua localização para liberar a câmera…</p> : <>
+      <p><b>Localização necessária para fotografar.</b> Permita o acesso nas configurações do navegador para este site e ligue o GPS do aparelho.</p>
+      <button type="button" className="secondary" onClick={() => void gate.check()}>Permitir localização</button>
+    </>}
+  </div>;
+}
+
+function EvidenceList({ visitId, photos, label, onRemove, disabled, geo }: {
+  visitId: number;
+  geo?: string;
+  photos: string[];
+  label: string;
+  onRemove?: (index: number) => void;
+  disabled?: boolean;
+}) {
+  if (!photos.length) return null;
+  return <ul className="evidence-list" aria-label={label}>
+    {photos.map((photo, index) => <li key={index}>
+      <Foto visita={visitId} foto={photo} geo={geo} alt={`${label} ${index + 1}`} />
+      {onRemove && <button type="button" className="secondary" disabled={disabled} onClick={() => onRemove(index)}
+        aria-label={`Remover ${label.toLowerCase()} ${index + 1}`}>Remover</button>}
+    </li>)}
+  </ul>;
+}
+
+const ROUTE_SCENE: Quadro[] = [
+  { alvo: ".tech-welcome, .route-calendar-bar", de: { opacity: 0, transform: "translateY(10px)" }, passo: 60, duracao: 320 },
+  { alvo: ".route-calendar-visit", de: { opacity: 0, transform: "translateY(16px)" }, inicio: 120, passo: 60, duracao: 380 },
+];
+
+function RouteCalendar({ visits, people, remote, sentVisit, initialTechnician, onOpenVisit, onIntroduction }: {
   visits: Visit[];
+  remote: boolean;
+  sentVisit?: Visit;
+  onIntroduction: () => void;
   people: typeof staff;
   initialTechnician?: string;
   onOpenVisit: (visit: Visit) => void;
@@ -2503,87 +3054,213 @@ function RouteCalendar({ visits, people, initialTechnician, onOpenVisit }: {
   const scheduledFor = (visit: Visit, date: string) => visit.period
     ? visit.period.start <= date && date <= visit.period.end
     : scheduledDay(visit.date, today) === date;
+  const lastDay = (visit: Visit) => visit.period?.end ?? scheduledDay(visit.date, today);
+  // Visitas iniciadas ficam no topo em qualquer data: é por aqui que o técnico retoma.
+  const resume = routes.filter((visit) => visit.status === "progress" && !visit.report);
   const dayRoutes = routes.filter((visit) => scheduledFor(visit, day)).sort((a, b) => a.time.localeCompare(b.time));
   const upcoming = routes.filter((visit) => ["planned", "progress"].includes(visit.status)).map((visit) => visit.period?.start ?? scheduledDay(visit.date, today))
     .filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date) && date > day).sort()[0];
   const fullDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "full", timeZone: "UTC" });
+  const openable = (visit: Visit) => !!visit.report || visit.status === "progress" || (visit.status === "planned" && scheduledFor(visit, today));
+
+  const scene = useRef<HTMLElement>(null);
+  useQuadros(scene, ROUTE_SCENE);
+  const todayCount = routes.filter((visit) => scheduledFor(visit, today) && ["planned", "progress"].includes(visit.status)).length;
+  const firstName = remote ? people[0]?.name.trim().split(/\s+/)[0] : "";
+
+  const card = (visit: Visit) => {
+    const saved = visit.modules?.length ?? 0;
+    const next = visitModules.find((module) => !visit.modules?.some((item) => item.id === module.id));
+    return <article className="card route-calendar-visit" key={visit.id} data-status={visit.status}>
+      <div className="route-visit-top">
+        <time><span className="sr-only">Horário previsto: </span>{visit.time}</time>
+        <small>{statusTitle(visit.status)}</small>
+      </div>
+      <h3>{visit.client}</h3>
+      <p>{clients.find((client) => client.code === visit.code)?.address ?? visit.city}</p>
+      <p>{visit.kind}{visit.period && visit.period.start !== visit.period.end && <> · {visit.period.label}: {displayPeriod(visit.period)}</>}</p>
+      {visit.status === "progress" && !visit.report && <p className="route-visit-state">
+        <b>{saved} de {visitModules.length} atividades salvas</b>{next && <> · próxima: {next.title}</>}
+      </p>}
+      {visit.report && <p className="route-visit-state" data-tone="done">
+        <Icon name="check" size={16} /> <span>Relatório recebido em {dateTime(visit.report.sentAt)}</span>
+      </p>}
+      {visit.status === "waiting" && <p className="route-visit-state" data-tone="waiting">
+        <b>Pausada pela gestão</b>{visit.waitingReason && <> · {visit.waitingReason}</>}
+      </p>}
+      {visit.guidance && !visit.report && <p className="route-visit-guidance"><b>Orientação do gestor</b><span>{visit.guidance}</span></p>}
+      {openable(visit) ? <button type="button" className={visit.report ? "secondary" : "tech-primary"} onClick={() => { window.scrollTo(0, 0); onOpenVisit(visit); }}>
+        {visit.report ? "Consultar visita enviada" : visit.status === "progress" ? "Retomar atendimento" : "Abrir atendimento"}
+      </button> : visit.status === "planned" && <p className="route-visit-hint">
+        {lastDay(visit) < today ? "A data programada já passou. Fale com a gestão para reagendar." : "O atendimento fica disponível na data programada."}
+      </p>}
+    </article>;
+  };
 
   return (
-    <section className="route-calendar" aria-label="Calendário de rotas">
-      <div className="tech-welcome"><h1>Calendário de rotas</h1><p>Veja onde você vai e o que precisa fazer em cada visita.</p></div>
-      <div className="route-calendar-filters form-grid">
-        <label>Técnico na demonstração
+    <section className="route-calendar" aria-label="Calendário de rotas" ref={scene}>
+      <div className="tech-welcome">
+        <ConnectionState remote={remote} />
+        <h1>{firstName ? `Olá, ${firstName}` : "Suas rotas"}</h1>
+        <p>{todayCount ? `${todayCount} ${todayCount === 1 ? "visita" : "visitas"} para hoje.` : "Nenhuma visita pendente para hoje."}</p>
+      </div>
+      {sentVisit?.report && <section className="route-sent" role="status">
+        <Selo />
+        <div><h2>Visita enviada para revisão</h2><p><b>{sentVisit.client}</b> já aparece para a gestão em “Em revisão”.</p></div>
+      </section>}
+      {resume.length > 0 && <section className="route-resume" aria-labelledby="route-resume-title">
+        <h2 id="route-resume-title">Em andamento</h2>
+        {resume.map(card)}
+      </section>}
+      <div className="route-calendar-bar">
+        {people.length > 1 && <label className="route-technician">Técnico
           <select value={technician} onChange={(event) => setTechnician(event.target.value)}>
             {people.map((person) => <option key={person.id}>{person.name}</option>)}
           </select>
-        </label>
-        <label>Ir para a data<input type="date" value={day} onChange={(event) => {
-          if (/^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) setDay(event.target.value);
-        }} /></label>
+        </label>}
+        <div className="route-calendar-nav">
+          <button type="button" className="secondary" onClick={() => setDay(shiftCalendarDay(day, -7))} aria-label="Semana anterior">‹</button>
+          <button type="button" className="secondary" onClick={() => setDay(today)} aria-pressed={day === today}>Hoje</button>
+          <input type="date" value={day} aria-label="Ir para a data" onChange={(event) => {
+            if (/^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) setDay(event.target.value);
+          }} />
+          <button type="button" className="secondary" onClick={() => setDay(shiftCalendarDay(day, 7))} aria-label="Próxima semana">›</button>
+        </div>
+        <div className="route-calendar-week" role="group" aria-label="Dias da semana">
+          {dates.map((date, index) => {
+            const count = routes.filter((visit) => scheduledFor(visit, date)).length;
+            return <button type="button" key={date} aria-pressed={date === day} aria-label={`${fullDate.format(new Date(`${date}T12:00:00Z`))}${date === today ? ", hoje" : ""}, ${count} ${count === 1 ? "visita" : "visitas"}`} onClick={() => setDay(date)} data-today={date === today}>
+              <span>{["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"][index]}</span>
+              <b>{Number(date.slice(-2))}</b>
+              <small>{count || ""}</small>
+            </button>;
+          })}
+        </div>
       </div>
-      <div className="route-calendar-nav">
-        <button type="button" className="secondary" onClick={() => setDay(shiftCalendarDay(day, -7))} aria-label="Semana anterior">‹</button>
-        <button type="button" className="secondary" onClick={() => setDay(today)}>Hoje</button>
-        <button type="button" className="secondary" onClick={() => setDay(shiftCalendarDay(day, 7))} aria-label="Próxima semana">›</button>
-      </div>
-      <div className="route-calendar-week" role="group" aria-label="Dias da semana">
-        {dates.map((date, index) => {
-          const count = routes.filter((visit) => scheduledFor(visit, date)).length;
-          return <button type="button" key={date} aria-pressed={date === day} aria-label={`${fullDate.format(new Date(`${date}T12:00:00Z`))}, ${count} visitas`} onClick={() => setDay(date)}>
-            <span>{["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"][index]}</span>
-            <b>{Number(date.slice(-2))}</b>
-            <small>{count ? `${count} visita${count === 1 ? "" : "s"}` : "—"}</small>
-          </button>;
-        })}
-      </div>
-      <h2>{fullDate.format(new Date(`${day}T12:00:00Z`))}</h2>
-      {dayRoutes.length === 0 && <p>Nenhuma visita programada para este dia.</p>}
+      <h2 className="route-day" aria-live="polite">{fullDate.format(new Date(`${day}T12:00:00Z`))}</h2>
+      {dayRoutes.length === 0 && <p className="route-visit-hint">Nenhuma visita programada para este dia.</p>}
+      {dayRoutes.filter((visit) => !resume.includes(visit)).map(card)}
+      {dayRoutes.some((visit) => resume.includes(visit)) && <p className="route-visit-hint">A visita iniciada neste dia está em “Em andamento”, no topo.</p>}
       {upcoming && <button type="button" className="secondary" onClick={() => setDay(upcoming)}>Ver próxima data com visitas</button>}
-      {dayRoutes.map((visit) => (
-        <article className="card route-calendar-visit" key={visit.id}>
-          <small>{visit.kind} · {columns.find((column) => column.id === visit.status)?.title ?? visit.status}</small>
-          <h3>{visit.client}</h3>
-          <p>{clients.find((client) => client.code === visit.code)?.address ?? visit.city}</p>
-          <p><b>Horário limite</b> · {visit.time}</p>
-          <p><b>Orientação do gestor</b> · {visit.guidance || "Nenhuma orientação adicional registrada."}</p>
-          {visit.period && <p><b>{visit.period.label}</b> · {displayPeriod(visit.period)}</p>}
-          {(visit.report || (day === today && ["planned", "progress"].includes(visit.status))) && <button type="button" className="tech-primary" onClick={() => { window.scrollTo(0, 0); onOpenVisit(visit); }}>{visit.report ? "Consultar visita finalizada" : "Abrir atendimento"}</button>}
-        </article>
-      ))}
+      <button type="button" className="route-intro" onClick={onIntroduction}>Como funciona o atendimento</button>
     </section>
   );
 }
 
+type TechSection = "rotas" | "historico";
+
+/** Menu do técnico. Fecha no X, ao tocar fora, ao arrastar para a esquerda ou com Esc. */
+function TechMenu({ section, exitLabel, close, onSection, onIntroduction, onDocument, onExit }: {
+  section: TechSection;
+  exitLabel: string;
+  close: () => void;
+  onSection: (section: TechSection) => void;
+  onIntroduction: () => void;
+  onDocument: (name: string) => void;
+  onExit: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const node = dialog.current;
+    node?.showModal();
+    return () => node?.close();
+  }, []);
+  useArrasteParaFechar(panel, true, close);
+  const choose = (action: () => void) => () => { close(); action(); };
+  return <dialog ref={dialog} className="tech-menu" aria-label="Menu do técnico" onCancel={(event) => { event.preventDefault(); close(); }}
+    onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
+    <nav ref={panel}>
+      <button type="button" className="tech-menu-close" onClick={close} aria-label="Fechar menu"><Icon name="close" /></button>
+      {([["rotas", "Rotas"], ["historico", "Histórico"]] as const).map(([value, label]) =>
+        <button type="button" key={value} aria-current={section === value ? "page" : undefined} onClick={choose(() => onSection(value))}>{label}</button>)}
+      <button type="button" onClick={choose(onIntroduction)}>Como funciona o atendimento</button>
+      {DOCUMENTOS.map((name) => <button type="button" key={name} onClick={choose(() => onDocument(name))}>{name}</button>)}
+      <button type="button" onClick={choose(onExit)}>{exitLabel}</button>
+    </nav>
+  </dialog>;
+}
+
+/** Visitas já enviadas pelo técnico, da mais recente para a mais antiga. */
+function TechHistory({ visits, onOpenVisit }: { visits: Visit[]; onOpenVisit: (visit: Visit) => void }) {
+  const sent = visits.filter((visit) => !visit.occurrence && visit.report)
+    .sort((a, b) => b.report!.sentAt.localeCompare(a.report!.sentAt));
+  return <section className="route-calendar" aria-label="Histórico de visitas">
+    <div className="tech-welcome">
+      <h1>Histórico</h1>
+      <p>{sent.length ? `${sent.length} ${sent.length === 1 ? "visita enviada" : "visitas enviadas"}.` : "Nenhuma visita enviada ainda."}</p>
+    </div>
+    {sent.map((visit) => <article className="card route-calendar-visit" key={visit.id} data-status={visit.status}>
+      <div className="route-visit-top">
+        <time dateTime={visit.report!.sentAt}>{new Date(visit.report!.sentAt).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}</time>
+        <small>{statusTitle(visit.status)}</small>
+      </div>
+      <h3>{visit.client}</h3>
+      <p>{visit.kind} · agendada para {visit.date}</p>
+      <button type="button" className="secondary" onClick={() => { window.scrollTo(0, 0); onOpenVisit(visit); }}>Consultar visita enviada</button>
+    </article>)}
+  </section>;
+}
+
+type Submission = {
+  kind: "checkin" | "module" | "final" | "addendum";
+  status: "sending" | "failed";
+};
+
+const CHECKIN_SCENE: Quadro[] = [
+  { alvo: ".visit-module-intro", de: { opacity: 0, transform: "translateY(14px)" }, inicio: 160, duracao: 340 },
+  { alvo: ".visit-module-list > *", de: { opacity: 0, transform: "translateY(18px)" }, inicio: 220, passo: 60, duracao: 360 },
+];
+const SAVED_SCENE: Quadro[] = [
+  { alvo: ".visit-module-card[data-state=next]", de: { opacity: 0, transform: "translateY(14px) scale(0.98)" }, inicio: 180, duracao: 380 },
+];
+
 function TechnicianApp({
+  personId,
+  sentVisitId,
+  section,
+  setSection,
   visits,
   people,
   visit,
   openVisit,
   returnToRoutes,
   onExit,
-  notify,
+  exitLabel,
+  onRefresh,
+  remote,
   toast,
   updateVisit,
   onOccurrence,
   checklistConfig,
 }: {
+  personId: string;
+  section: TechSection;
+  setSection: (section: TechSection) => void;
+  sentVisitId: number | null;
   visits: Visit[];
   people: typeof staff;
   visit: Visit | undefined;
   openVisit: (visit: Visit) => void;
-  returnToRoutes: () => void;
+  returnToRoutes: (sent?: boolean) => void;
   onExit: () => void;
+  exitLabel: string;
+  onRefresh?: () => void;
+  remote: boolean;
   notify: (s: string) => void;
   toast: string;
-  updateVisit: (patch: Partial<Visit>, followUp?: Visit, correctionId?: number) => void;
-  onOccurrence: (record: Visit) => void;
+  updateVisit: (patch: Partial<Visit>, followUp?: Visit, correctionId?: number, message?: string, confirm?: () => void) => Promise<boolean>;
+  onOccurrence: (record: Visit, message?: string, confirm?: () => void) => Promise<boolean>;
   checklistConfig: ChecklistConfig;
 }) {
+  const geo = useContext(ClientContext).find((client) => client.code === visit?.code)?.geo;
   const [occurrenceOpen, setOccurrenceOpen] = useState(false);
   const [requestModule, setRequestModule] = useState<(typeof visitModules)[number] | null>(null);
+  const [requestBusy, setRequestBusy] = useState(false);
   const [lockedModule, setLockedModule] = useState<number | null>(null);
   const previousRequest = visit && visits.find((record) => record.kind === "Solicitação da loja" && record.occurrence?.visitId === visit.id);
-  const snapshot = visit?.draft ?? visit?.report;
+  const snapshot = visit?.draft ?? visit?.addenda?.slice(-1)[0]?.report ?? visit?.report;
+  const checkInTime = visit?.movements?.find((item) => item.from === "planned" && item.to === "progress")?.at;
   const [step, setStep] = useState(0),
     [answers, setAnswers] = useState<Record<string, FieldAnswer>>(() => Object.fromEntries((snapshot?.checks ?? []).map((check) => [check.question, check]))),
     [questionIndex, setQuestionIndex] = useState(0),
@@ -2596,12 +3273,26 @@ function TechnicianApp({
     [feedback, setFeedback] = useState(snapshot?.feedback ?? ""),
     [need, setNeed] = useState(!!previousRequest),
     [needText, setNeedText] = useState(previousRequest?.need ?? ""),
-    [coldPhoto, setColdPhoto] = useState(snapshot?.checks?.find((check) => check.question === "Temperatura do freezer")?.photo ?? ""),
     [lot, setLot] = useState(snapshot?.lot ?? ""),
     [expiry, setExpiry] = useState(snapshot?.expiry ?? ""),
-    [confirmation, setConfirmation] = useState(snapshot?.confirmation ?? { name: "", role: "", punctual: "", stayed: "", satisfied: "" }),
-    [started, setStarted] = useState(!!visit?.checkedIn);
-  const invalidTemp = temp !== "" && (Number(temp) > -15 || Number(temp) < -25);
+    [confirmation, setConfirmation] = useState(snapshot?.confirmation ?? { name: "", role: "", punctual: "", stayed: "", satisfied: "" });
+  // Estado de envio: só sai de "enviando" quando o registro devolvido pelo servidor
+  // mostra a gravação. Em falha, as respostas continuam na tela para nova tentativa.
+  const [submission, setSubmission] = useState<Submission | null>(null);
+  const [techMenu, setTechMenu] = useState(false);
+  const closeTechMenu = useCallback(() => setTechMenu(false), []);
+  const [legal, setLegal] = useState("");
+  const [confirmed, setConfirmed] = useState("");
+  const [justCheckedIn, setJustCheckedIn] = useState(false);
+  // Uma visita em andamento tem prioridade: a apresentação espera a próxima entrada.
+  const [introduction, setIntroduction] = useState(() => !visit && !sentVisitId && !apresentacaoVista(personId)
+    && !visits.some((record) => record.status === "progress" && !record.occurrence));
+  const [dirty, setDirty] = useState(false);
+  const sending = submission?.status === "sending";
+  const failed = submission?.status === "failed";
+  const touch = () => setDirty(true);
+  const started = !!visit?.checkedIn;
+  const completedModules = visit?.modules ?? [];
   // O encerramento técnico não é uma pesquisa de satisfação. A avaliação do cliente
   // será respondida por um link separado gerado pelo gestor após a finalização.
   const questions = step === 4 ? [] : checklistConfig[step] ?? [];
@@ -2609,60 +3300,115 @@ function TechnicianApp({
   const approvedCorrection = correctionRequests.find((record) => record.correction?.moduleId === step && record.status === "done");
   const question = questions[questionIndex - 1];
   const response = question ? answers[question[0]] : undefined;
+  const responsePhotos = response?.photos ?? (response?.photo ? [response.photo] : []);
+  const auditPhotos = photos.slice(2).filter(Boolean);
   const introductory = questionIndex === 0;
   const evidenceStep = questionIndex === -1;
   const hasNextQuestion = questionIndex < questions.length;
   const reviewingModule = questions.length > 0 && questionIndex > questions.length;
   const stepContent = useRef<HTMLElement>(null);
+  useQuadros(stepContent, justCheckedIn ? CHECKIN_SCENE : SAVED_SCENE, step === 0 && !visit?.report && (justCheckedIn || !!confirmed));
   useEffect(() => {
     if (step !== 0) stepContent.current?.focus({ preventScroll: true });
   }, [step, questionIndex]);
+  const unsaved = dirty || submission !== null;
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
+  async function submit(kind: Submission["kind"], run: (confirm: () => void) => Promise<boolean>) {
+    if (!visit || sending) return;
+    setConfirmed("");
+    setSubmission({ kind, status: "sending" });
+    const confirm = () => {
+      setSubmission(null);
+      setDirty(false);
+      if (kind === "final") returnToRoutes(true);
+      else if (kind === "checkin") { setJustCheckedIn(true); window.scrollTo(0, 0); }
+      else {
+        setConfirmed(kind === "addendum"
+          ? `Correção de “${moduleTitle(step)}” recebida e enviada para revisão.`
+          : `“${moduleTitle(step)}” salva no servidor.${step === 4 && need ? " A solicitação da loja foi enviada à gestão." : ""}`);
+        changeStep(0);
+      }
+    };
+    if (!(await run(confirm))) setSubmission((current) => current && { ...current, status: "failed" });
+  }
   const setResponse = (value: FieldAnswer) => {
+    touch();
     if (question) setAnswers((current) => ({ ...current, [question[0]]: value }));
+  };
+  const refusePhoto = () => {
+    location.block();
+    setPhotoError("A foto não foi anexada: permita o acesso à localização e tire a foto novamente.");
   };
   const attachEvidence = async (file: File | undefined, savePhoto: (photo: string) => void) => {
     setPhotoError("");
     if (!file) return;
     setPhotoBusy(true);
     try {
-      savePhoto(await compactEvidence(file));
+      const place = await currentPosition();
+      if (!place) return refusePhoto();
+      savePhoto(stampPlace(await compactEvidence(file), place));
+      touch();
     } catch {
-      setPhotoError("Não foi possível ler a foto. Selecione outra imagem.");
+      setPhotoError("Não foi possível ler a foto. Tente fotografar novamente.");
     } finally {
       setPhotoBusy(false);
     }
   };
-  const attachEvidenceFiles = async (files: FileList | null, savePhotos: (photos: string[]) => void) => {
+  const attachEvidenceFiles = async (files: FileList | null, capacity: number, savePhotos: (photos: string[]) => void) => {
     setPhotoError("");
     if (!files?.length) return;
-    const selected = Array.from(files).slice(0, 10);
+    if (capacity <= 0) {
+      setPhotoError("O limite de fotos foi atingido. Remova uma foto para anexar outra.");
+      return;
+    }
+    const selected = Array.from(files).slice(0, capacity);
     setPhotoBusy(true);
     try {
+      const place = await currentPosition();
+      if (!place) return refusePhoto();
       const compacted = [];
-      for (const file of selected) compacted.push(await compactEvidence(file));
+      for (const file of selected) compacted.push(stampPlace(await compactEvidence(file), place));
       savePhotos(compacted);
-      if (files.length > 10) setPhotoError("As 10 primeiras fotos foram anexadas. O limite é de 10 arquivos.");
+      touch();
+      if (files.length > capacity) setPhotoError(`Foram anexadas ${capacity} foto${capacity === 1 ? "" : "s"}. O limite da visita é de 10 fotos.`);
     } catch {
-      setPhotoError("Não foi possível ler uma das fotos. Selecione os arquivos novamente.");
+      setPhotoError("Não foi possível ler uma das fotos. Tente novamente.");
     } finally { setPhotoBusy(false); }
   };
+  const setPhotoAt = (index: number, photo: string) => setPhotos((current) => {
+    const next = [...current];
+    while (next.length <= index) next.push("");
+    next[index] = photo;
+    return next;
+  });
+  // As duas primeiras posições pertencem às atividades de equipamentos e produção.
+  // As fotos finais ocupam as posições seguintes, como o servidor espera no adendo.
+  const setAuditPhotos = (update: (current: string[]) => string[]) => setPhotos((current) => {
+    const extra = update(current.slice(2).filter(Boolean));
+    return [current[0] ?? "", current[1] ?? "", ...(extra.length ? extra : [""])].slice(0, 10);
+  });
   const pending = [
     [!started && "Faça o check-in"],
-    [!temp && "Informe a temperatura", invalidTemp && justification.trim().length <= 5 && "Descreva o desvio de temperatura",
-      invalidTemp && !coldPhoto && "Fotografe o equipamento com desvio"],
+    [(!temp || !Number.isFinite(Number(temp))) && "Informe a temperatura medida"],
     [!lot.trim() && "Informe o lote", !expiry && "Informe a validade"],
     [],
     [(!confirmation.name.trim() || !confirmation.role.trim()) && "Identifique o responsável da loja",
       need && needText.trim().length <= 5 && "Descreva a necessidade"],
     [],
-    [!photos.some(Boolean) && "Anexe ao menos uma foto para auditoria"],
+    [!auditPhotos.length && "Anexe ao menos uma foto da exposição final"],
   ][step];
   const missing = (question ? [
     !response?.answer && "Responda à pergunta",
     response?.answer === "Desvio" && !response.note?.trim() && "Descreva o que observou",
-    response?.answer === "Desvio" && !response.photo && "Anexe a evidência do desvio",
+    response?.answer === "Desvio" && !responsePhotos.length && "Anexe a foto do desvio",
   ] : evidenceStep ? [!photos[step === 1 ? 0 : 1] && "Anexe a foto para continuar"] : pending).filter(Boolean);
-  const canNext = !photoBusy && missing.length === 0;
+  const canNext = !photoBusy && !sending && missing.length === 0;
+  const location = useLocationGate(evidenceStep || (step === 6 && introductory) || response?.answer === "Desvio");
   const changeQuestion = (index: number, backwards = index < questionIndex) => {
     setMovingBack(backwards);
     setQuestionIndex(index);
@@ -2672,6 +3418,7 @@ function TechnicianApp({
   const changeStep = (target: number) => {
     setLockedModule(null);
     setStep(target);
+    if (target !== 0) { setConfirmed(""); setJustCheckedIn(false); }
     changeQuestion(target === 3 || target === 5 ? 1 : 0);
   };
   const next = () => {
@@ -2696,15 +3443,14 @@ function TechnicianApp({
     const report: VisitReport = {
           sentAt: new Date().toISOString(),
           temperature: temp,
-          coldNote: invalidTemp ? justification.trim() : "",
+          coldNote: justification.trim(),
           clean: "",
           stockIssue: "",
           lot: lot.trim(),
           expiry,
           production: [],
           checks: [
-            ...(invalidTemp ? [{ question: "Temperatura do freezer", answer: "Desvio", note: justification.trim(), photo: coldPhoto }] : []),
-            ...Object.values(fieldChecks).flat().filter(([label]) => answers[label]).map(([label]) => ({
+            ...modules.flatMap(({ id }) => id === 4 ? fieldChecks[4] : checklistConfig[id] ?? []).filter(([label]) => answers[label]).map(([label]) => ({
               question: label,
               ...answers[label],
             })),
@@ -2714,103 +3460,91 @@ function TechnicianApp({
           feedback: feedback.trim(),
           confirmation: {
             ...confirmation,
+            name: confirmation.name.trim(),
+            role: confirmation.role.trim(),
             punctual: confirmationLabel(0),
             stayed: confirmationLabel(1),
             satisfied: confirmationLabel(2),
           },
     };
     const followUp: Visit | undefined = step === 4 && need ? {
-      id: Date.now(),
+      id: localId(),
       client: visit.client, code: visit.code, city: visit.city, tech: visit.tech,
       date: visit.date, time: visit.time, kind: "Solicitação da loja", status: "analysis", need: needText.trim(),
       occurrence: { title: "Solicitação de mudança da loja", source: "Encaminhamento do atendimento", reporter: confirmation.name.trim(), createdAt: savedAt, visitId: visit.id },
     } : undefined;
     if (approvedCorrection) {
-      updateVisit({ status: "analysis", modules, report, waitingReason: undefined }, followUp, approvedCorrection.id);
-      notify("Correção salva e encaminhada para revisão");
-      changeStep(0);
+      void submit("addendum", (confirm) => updateVisit({ status: "analysis", modules, report, waitingReason: undefined }, followUp, approvedCorrection.id, "", confirm));
     } else if (step === 6) {
-      updateVisit({ status: "analysis", modules, report, draft: undefined });
-      notify("Visita encaminhada para revisão nesta demonstração");
-      returnToRoutes();
+      void submit("final", (confirm) => updateVisit({ status: "analysis", modules, report, draft: undefined }, undefined, undefined, "", confirm));
     } else {
-      updateVisit({ modules, draft: report }, followUp);
-      notify(followUp ? "Atividade salva e solicitação enviada ao gestor" : "Atividade salva na visita");
-      changeStep(0);
+      void submit("module", (confirm) => updateVisit({ modules, draft: report }, followUp, undefined, "", confirm));
     }
   };
   function confirmationLabel(index: number) {
     const answer = answers[fieldChecks[4][index][0]]?.answer;
     return answer ? answer === "Conforme" ? "Sim" : "Não" : "";
   }
-  const occurrenceAction = started && step === 0 && visit && !visit.report && (
-    <>
-      <button className="visit-occurrence-trigger" type="button" onClick={() => setOccurrenceOpen(true)} aria-label="Registrar ocorrência" title="Registrar ocorrência" aria-haspopup="dialog">
-        <Icon name="plus" />
-      </button>
-      {occurrenceOpen && <OccurrenceForm
-        store={visit}
-        close={() => setOccurrenceOpen(false)}
-        save={(record) => {
-          onOccurrence(record);
-          setOccurrenceOpen(false);
-        }}
-      />}
-    </>
-  );
-  const guidance = visit?.guidance && (
-    <aside className="offline-note" aria-label="Orientação do gestor">
-      <Icon name="clipboard" />
-      <p>
-        <b>Orientação do gestor</b>
-        <span style={{ whiteSpace: "pre-wrap" }}>{visit.guidance}</span>
-      </p>
-    </aside>
-  );
+  const leaveVisit = () => {
+    if (dirty && !window.confirm("Há respostas que ainda não foram salvas no servidor. Sair da visita e descartá-las?")) return;
+    returnToRoutes();
+  };
+  const submissionNote = submission && <p className="step-pending submission-state" data-state={submission.status}
+    role={failed ? "alert" : "status"}>
+    {sending ? "Enviando ao servidor… aguarde a confirmação." : "Envio não confirmado. Os dados continuam nesta tela. Veja o aviso no topo e tente novamente."}
+  </p>;
+  const canReportOccurrence = started && step === 0 && !!visit && !visit.report && visit.status === "progress";
+  const guidance = visit?.guidance && (step === 0
+    ? <aside className="visit-guidance" aria-label="Orientação do gestor"><b>Orientação do gestor</b><p>{visit.guidance}</p></aside>
+    : <details className="visit-guidance"><summary>Orientação do gestor <Icon name="chevron" size={16} /></summary><p>{visit.guidance}</p></details>);
   if (!visit)
     return (
       <div className="tech-app">
         <header>
-          <img src={logo} />
-          <div className="tech-sync">
-            <i></i>
-            <Icon name="wifi" />
-            Demonstração
-          </div>
-          <button onClick={onExit}>Painel do gestor</button>
+          <button type="button" className="tech-menu-button" onClick={() => setTechMenu(true)} aria-label="Abrir menu" aria-haspopup="dialog">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          </button>
+          <img src={logo} alt="Sabor e Arte" />
+          <ThemeToggle className="tech-theme" />
+          {onRefresh && <button type="button" className="tech-refresh" onClick={onRefresh} aria-label="Atualizar" title="Atualizar">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6" /></svg>
+          </button>}
         </header>
         <main className="tech-home">
-          <RouteCalendar visits={visits} people={people} onOpenVisit={openVisit} />
+          {section === "historico"
+            ? <TechHistory visits={remote ? visits : visits.filter((record) => record.tech === people[0]?.name)} onOpenVisit={openVisit} />
+            : <RouteCalendar visits={visits} people={people} remote={remote} sentVisit={visits.find((record) => record.id === sentVisitId)}
+              onOpenVisit={openVisit} onIntroduction={() => setIntroduction(true)} />}
         </main>
+        {techMenu && <TechMenu section={section} exitLabel={exitLabel} onExit={onExit} close={closeTechMenu}
+          onSection={(value) => { setSection(value); window.scrollTo(0, 0); }}
+          onIntroduction={() => setIntroduction(true)} onDocument={setLegal} />}
+        {legal && <Modal title={legal} close={() => setLegal("")}><Documento nome={legal} /></Modal>}
+        {introduction && <Apresentacao pessoa={personId} fechar={() => setIntroduction(false)} />}
         {toast && (
-          <div className="toast">
+          <div className="toast" role="status">
             <Icon name="check" />
             {toast}
           </div>
         )}
       </div>
     );
-  const completedModules = visit?.modules ?? [];
   const nextModule = visitModules.find((module) => !completedModules.some((saved) => saved.id === module.id));
+  const confirmedNote = confirmed && <p className="offline-note confirmed-note" role="status"><Selo /> <span>{confirmed}</span></p>;
   return (
     <div className="tech-app visit-flow">
       <header className="visit-top">
-        {(!started || (visit.report && step === 0)) && <button className="back" onClick={returnToRoutes} aria-label="Voltar às rotas">‹</button>}
+        {step === 0 && <button type="button" className="back" onClick={leaveVisit} aria-label="Voltar às rotas">‹</button>}
         <div className="visit-identity">
-          <small>{visit.report ? "Visita finalizada" : started ? "Visita em andamento" : "Chegada à loja"}</small>
+          <small>{visit.report ? "Visita enviada" : visit.status === "waiting" ? "Visita pausada" : started ? "Visita em andamento" : "Chegada à loja"}</small>
           <b>{visit?.client}</b>
         </div>
-        <div className="tech-sync visit-demo">
-          <i></i>
-          <Icon name="wifi" />
-          Demonstração
-        </div>
-        {occurrenceAction}
+        <ConnectionState remote={remote} className="visit-demo" />
       </header>
       <div className={`tech-progress ${step !== 0 ? "tech-progress-module" : ""}`}>
         <div>
           {step === 0 ? <span>{completedModules.length} de {visitModules.length} atividades salvas</span> :
-            <b>{visitModules.find((module) => module.id === step)?.title}</b>}
+            <b>{moduleTitle(step)}</b>}
         </div>
         {step === 0 && <div aria-hidden="true">
           {visitModules.map((module) => (
@@ -2822,36 +3556,53 @@ function TechnicianApp({
         {guidance}
         {step === 0 && visit.report && (
           <>
+            {confirmedNote}
             <div className="visit-module-intro"><h1>Registro da visita</h1><p>Consulte as respostas e fotos. Para alterar uma atividade de rotina, solicite a aprovação do gestor.</p></div>
-            <VisitReportSummary report={visit.report} showClientEvaluation={false} />
-            {visit.kind.trim().toLowerCase() === "rotina" && completedModules.map(({ id }) => {
+            <VisitReportSummary visitId={visit.id} code={visit.code} report={visit.report} showClientEvaluation={false} />
+            {visit.addenda?.map((entry) => <details key={entry.correctionId}>
+              <summary>Adendo · {dateTime(entry.at)}</summary>
+              <p>{entry.reason}</p>
+              <VisitReportSummary visitId={visit.id} code={visit.code} report={entry.report} showClientEvaluation={false} />
+            </details>)}
+            {["rotina", "acompanhamento de rotina"].includes(visit.kind.trim().toLowerCase()) && completedModules.map(({ id }) => {
               const module = visitModules.find((item) => item.id === id);
               if (!module) return null;
               const request = correctionRequests.find((record) => record.correction?.moduleId === id);
               return <div className="visit-module-card" key={id}>
                 <h3>{module.title}</h3>
-                {request?.status === "done" ? <button className="secondary" onClick={() => changeStep(id)}>Editar atividade autorizada</button> :
+                {request?.status === "done" ? <button type="button" className="secondary" onClick={() => changeStep(id)}>Editar atividade autorizada</button> :
                   request ? <p>Aguardando aprovação do gestor</p> :
-                    <button className="secondary" onClick={() => setRequestModule(module)}>Solicitar edição</button>}
+                    <button type="button" className="secondary" onClick={() => setRequestModule(module)}>Solicitar edição</button>}
               </div>;
             })}
           </>
         )}
         {step === 0 && started && !visit.report && (
           <>
-            <div className="visit-module-intro"><h1>Atividades da visita</h1><p>Seu progresso é salvo no cartão da loja.</p></div>
+            {checkInTime && !confirmed && <p className="offline-note confirmed-note" role="status">
+              <Selo animar={justCheckedIn} /> <span>Check-in registrado pelo servidor · {dateTime(checkInTime)}</span>
+            </p>}
+            {confirmedNote}
+            {visit.status === "waiting" ? <p className="offline-note" role="status">
+              <Icon name="clock" /> <span><b>Visita pausada pela gestão.</b> {visit.waitingReason} As atividades ficam bloqueadas até a retomada.</span>
+            </p> : <>
+            <div className="visit-module-intro"><h1>Atividades da visita</h1><p>Faça na ordem. Cada uma só fica registrada depois da confirmação do servidor.</p></div>
             <div className="visit-module-list">
-            {visitModules.map((module) => {
-              const saved = completedModules.some((item) => item.id === module.id);
-              const available = saved || module.id === nextModule?.id;
+            {visitModules.map((module, index) => {
+              const saved = completedModules.find((item) => item.id === module.id);
+              const available = !!saved || module.id === nextModule?.id;
               return <div key={module.id}>
                 <button type="button" className="visit-module-card" data-state={saved ? "saved" : available ? "next" : "waiting"}
                   aria-describedby={lockedModule === module.id ? "locked-module-message" : undefined}
                   onClick={() => available ? changeStep(module.id) : setLockedModule(module.id)}>
-                  <small>{saved ? "Salva" : available ? "Próxima atividade" : "Bloqueada"}</small>
+                  <span className="visit-module-mark" aria-hidden="true">{saved ? <Icon name="check" size={16} /> : index + 1}</span>
                   <span className="visit-module-title">{module.title}</span>
-                  <span className="visit-module-description">{module.detail}</span>
-                  <span className="visit-module-action">{saved ? "Editar atividade" : available ? "Preencher atividade" : "Ver o que falta"} <Icon name={available ? "chevron" : "clock"} size={16} /></span>
+                  <small>{saved ? `Salva${saved.savedAt ? ` · ${dateTime(saved.savedAt)}` : ""}` : available ? "Próxima atividade" : "Bloqueada"}</small>
+                  {available && !saved && <>
+                    <span className="visit-module-description">{module.detail}</span>
+                    <span className="visit-module-action">Preencher atividade <Icon name="chevron" size={16} /></span>
+                  </>}
+                  {saved && <span className="visit-module-review">Revisar</span>}
                 </button>
                 {lockedModule === module.id && <p id="locked-module-message" className="visit-module-lock-message" role="status">
                   Finalize a etapa anterior para liberar este módulo. A próxima atividade é <b>{nextModule?.title}</b>.
@@ -2859,107 +3610,69 @@ function TechnicianApp({
               </div>;
             })}
             </div>
+            {canReportOccurrence && <button className="secondary visit-occurrence-trigger" type="button" onClick={() => setOccurrenceOpen(true)} aria-haspopup="dialog">
+              <Icon name="alert" /> Registrar ocorrência
+            </button>}
+            </>}
           </>
         )}
         {step === 0 && !started && !visit.report && (
           <>
-            <StepHead
-              icon="map"
-              title="Chegada ao cliente"
-              text="Confirme sua chegada para iniciar a auditoria."
-            />
-            {!started ? (
-              <>
-                <div className="map-placeholder">
-                  <Icon name="map" size={34} />
-                  <span>Localização identificada</span>
-                  <b>-22.9056, -47.0608</b>
-                </div>
-                <div className="checkin-info">
-                  <p>
-                    <span>Horário previsto</span>
-                    <b>{visit.time}</b>
-                  </p>
-                  <p>
-                    <span>Horário limite</span>
-                    <b>{visit?.time ?? "09:30"}</b>
-                  </p>
-                  <p>
-                    <span>Distância do PDV</span>
-                    <b>18 metros</b>
-                  </p>
-                </div>
-                <button
-                  className="tech-primary"
-                  onClick={() => {
-                    setStarted(true);
-                    updateVisit({ status: "progress", checkedIn: true });
-                    notify("Check-in registrado às 09:34");
-                  }}
-                >
-                  <Icon name="map" />
-                  Iniciar visita e registrar check-in
-                </button>
-              </>
-            ) : (
-              <div className="success-block">
-                <Icon name="check" size={34} />
-                <h3>Check-in realizado</h3>
-                <p>
-                  09:34 · Localização registrada
-                  <br />O Kanban do gestor foi atualizado.
-                </p>
-              </div>
-            )}
+            <section className="visit-measurement checkin-card" data-sending={sending}>
+              <span className="checkin-pin" aria-hidden="true"><Icon name="map" size={26} /></span>
+              <StepHead title="Chegada ao cliente" text="Confirme sua chegada para iniciar a visita. O horário do check-in é registrado pelo servidor." />
+              <dl className="checkin-info">
+                <div><dt>Horário previsto</dt><dd>{visit.time}</dd></div>
+                <div><dt>Endereço</dt><dd>{visit.city}</dd></div>
+                <div><dt>Motivo</dt><dd>{visit.kind}</dd></div>
+              </dl>
+            {submissionNote}
+            <button type="button" className="tech-primary" disabled={sending} data-sending={sending} onClick={() => {
+              void submit("checkin", (confirm) => updateVisit({ status: "progress", checkedIn: true }, undefined, undefined, "", confirm));
+            }}>
+              {sending ? "Registrando check-in…" : failed ? "Tentar registrar o check-in novamente" : "Iniciar visita e registrar check-in"}
+            </button>
+            </section>
           </>
         )}
         {step === 1 && introductory && (
           <section className="visit-measurement">
             <StepHead
-              icon="thermo"
               title="Qual é a temperatura do freezer?"
               text="Leia o termômetro e registre o valor exibido."
             />
             <label className="temp-input">
-              Freezer horizontal 01
+              Temperatura medida no freezer
               <div>
                 <input
                   type="number"
                   value={temp}
-                  onChange={(e) => setTemp(e.target.value)}
-                  placeholder="-18"
+                  onChange={(e) => { touch(); setTemp(e.target.value); }}
+                  step="any"
+                  enterKeyHint="done"
+                  aria-describedby="temp-help"
                 />
                 <span>°C</span>
               </div>
-              <small>Faixa usada na demonstração: -25°C a -15°C</small>
+              <small id="temp-help">Registre o valor lido, com sinal negativo quando houver. O limite de referência aguarda validação técnica.</small>
             </label>
-            {invalidTemp && (
-              <div className="critical-form">
-                <div>
-                  <Icon name="alert" />
-                  <p>
-                    <b>Temperatura fora do padrão</b>
-                    <span>Justificativa e evidência são obrigatórias.</span>
-                  </p>
-                </div>
-                <textarea
-                  value={justification}
-                  onChange={(e) => setJustification(e.target.value)}
-                  placeholder="Descreva a causa identificada..."
-                />
-                <label>Foto do equipamento <input type="file" accept="image/*" capture="environment" disabled={photoBusy} onChange={(e) => void attachEvidence(e.target.files?.[0], setColdPhoto)} /></label>
-              </div>
-            )}
+            <label className="full">Observação sobre a medição (opcional)
+              <textarea value={justification} onChange={(e) => { touch(); setJustification(e.target.value); }} maxLength={500} />
+            </label>
           </section>
         )}
         {step === 2 && introductory && (
-          <>
-            <StepHead icon="product" title="Qual lote foi usado nesta produção?" text="Copie o código e a data de validade do rótulo do lote observado." />
+          <section className="visit-measurement">
+            <StepHead title="Qual lote foi usado nesta produção?" text="Copie o código e a data de validade do rótulo do lote observado." />
             <div className="form-grid">
-              <label>Lote do produto<input value={lot} onChange={(e) => setLot(e.target.value)} /></label>
-              <label>Validade<input type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} /></label>
+              <label>Lote do produto<input value={lot} onChange={(e) => { touch(); setLot(e.target.value); }}
+                autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={120} enterKeyHint="next" /></label>
+              <label>Validade<input type="date" value={expiry} onChange={(e) => { touch(); setExpiry(e.target.value); }} /></label>
+              {/^\d{4}-\d{2}-\d{2}$/.test(expiry) && diasParaVencer(expiry) <= DIAS_DE_VALIDADE && <p className="expiry-warning full" role="status">
+                {diasParaVencer(expiry) < 0 ? "Este lote está vencido." : "Este lote vence em até 7 dias."} A gestão será avisada quando você salvar a atividade.
+              </p>}
             </div>
-          </>
+          </section>
         )}
         {question && (
           <section className="field-question card" key={question[0]}>
@@ -2967,107 +3680,137 @@ function TechnicianApp({
               <p className="field-question-progress">Pergunta {questionIndex} de {questions.length}</p>
               <div className="field-question-segments" aria-hidden="true">
                 {questions.map(([label], index) => (
-                  <span key={label} data-state={index + 1 < questionIndex ? "done" : index + 1 === questionIndex ? "current" : "waiting"} />
+                  <span key={label} data-state={index + 1 === questionIndex ? "current" : answers[label]?.answer === "Desvio" ? "deviation" : answers[label] ? "done" : "waiting"} />
                 ))}
               </div>
             </div>
-            <StepHead icon="clipboard" title={question[0]} text={question[1]} />
-            <div className="field-options" role="group" aria-label={question[0]}>
-              {["Conforme", "Desvio"].map((answer) => (
-                <button key={answer} type="button" disabled={photoBusy} aria-pressed={response?.answer === answer}
+            <StepHead title={question[0]} text={question[1]} />
+            <div className="field-options" role="group" aria-label={`Resultado: ${question[0]}`}>
+              {[
+                ["Conforme", "Está como deveria estar"],
+                ["Desvio", "Precisa de descrição e foto"],
+              ].map(([answer, hint]) => (
+                <button key={answer} type="button" data-answer={answer} disabled={photoBusy} aria-pressed={response?.answer === answer}
                   onClick={() => {
                     setResponse(answer === "Conforme" ? { answer } : { ...response, answer });
                     if (answer === "Conforme") changeQuestion(questionIndex + 1);
                   }}>
-                  <b>{answer === "Conforme" ? "Sim" : "Não"}</b>
+                  <span><b>{answer}</b><small>{hint}</small></span>
                   <Icon name="chevron" />
                 </button>
               ))}
             </div>
             {response?.answer === "Desvio" && <div className="form-grid field-deviation">
               <label className="full">O que você observou?
-                <textarea value={response.note ?? ""} placeholder="Informe onde, o que encontrou e a ação tomada."
+                <textarea value={response.note ?? ""} placeholder="Informe onde, o que encontrou e a ação tomada." maxLength={2000}
                   onChange={(event) => setResponse({ ...response, note: event.target.value })} />
               </label>
-              <label className="full">Foto do desvio (obrigatória)
-                <input type="file" accept="image/*" capture="environment" multiple disabled={photoBusy}
-                  onChange={(event) => void attachEvidenceFiles(event.target.files, (photos) => {
-                    setAnswers((current) => ({ ...current, [question[0]]: { ...current[question[0]], photo: photos[0], photos } }));
-                  })} />
+              <div className="full"><LocationNotice gate={location} /></div>
+              <label className={`photo-task full ${responsePhotos.length ? "added" : ""}`}>
+                <span>{responsePhotos.length ? <Icon name="check" /> : <Icon name="camera" />}</span>
+                <p>
+                  <b>Foto do desvio (obrigatória)</b>
+                  <small>{responsePhotos.length ? `${responsePhotos.length} foto${responsePhotos.length === 1 ? "" : "s"} anexada${responsePhotos.length === 1 ? "" : "s"}` : "Mostre o ponto observado"}</small>
+                </p>
+                <em>{responsePhotos.length ? "Adicionar" : "Fotografar"}</em>
+                <input type="file" accept="image/*" capture="environment" multiple disabled={!location.ready || photoBusy || responsePhotos.length >= 10}
+                  aria-label="Anexar foto do desvio"
+                  onChange={(event) => {
+                    const input = event.currentTarget;
+                    void attachEvidenceFiles(input.files, 10 - responsePhotos.length, (added) => {
+                      setAnswers((current) => {
+                        const previous = current[question[0]];
+                        const list = [...(previous?.photos ?? (previous?.photo ? [previous.photo] : [])), ...added].slice(0, 10);
+                        return { ...current, [question[0]]: { ...previous, photo: list[0], photos: list } };
+                      });
+                    }).finally(() => { input.value = ""; });
+                  }} />
               </label>
-              {(response.photos ?? (response.photo ? [response.photo] : [])).map((photo, index) => <img key={index} className="field-evidence" src={photo} alt={`Evidência anexada ao desvio ${index + 1}`} />)}
+              <div className="full">
+                <EvidenceList photos={responsePhotos} label="Foto do desvio" visitId={visit.id} geo={geo} disabled={photoBusy} onRemove={(index) => {
+                  const list = responsePhotos.filter((_, position) => position !== index);
+                  setResponse({ ...response, photo: list[0], photos: list });
+                }} />
+              </div>
             </div>}
           </section>
         )}
         {reviewingModule && (
           <section className="field-question card">
-            <StepHead icon="check" title="Respostas preenchidas" text="Salve a atividade para atualizar o cartão da visita ou volte para revisar a última resposta." />
+            <StepHead title="Respostas preenchidas" text="Salve a atividade para registrar as respostas no servidor ou volte para revisar a última resposta." />
             <p className="field-question-progress">{questions.length} de {questions.length} perguntas respondidas</p>
           </section>
         )}
         {(evidenceStep || (step === 6 && introductory)) && (
           <section className="visit-measurement">
             <StepHead
-              icon="camera"
-              title={step === 6 ? "Fotografe o produto final" : "Registre uma foto"}
+              title={step === 6 ? "Fotografe a exposição final" : "Registre uma foto"}
               text="Anexe uma imagem nítida para o gestor consultar."
             />
+            <LocationNotice gate={location} />
             {[
               ["Freezers e armazenagem", "Enquadre os equipamentos e termômetros"],
               ["Produto em processo", "Registre fermentação, corte ou assamento"],
               ["Vitrine finalizada", "Mostre a exposição pronta para venda"],
-            ].map((r, i) => [1, 2, 6][i] === step && (
-              <label
-                className={`photo-task ${photos[i] ? "added" : ""}`}
-                key={r[0]}
-              >
-                <span>{photos[i] ? <Icon name="check" /> : <Icon name="camera" />}</span>
+            ].map((r, i) => {
+              if ([1, 2, 6][i] !== step) return null;
+              const added = step === 6 ? auditPhotos.length > 0 : !!photos[i];
+              return <label className={`photo-task ${added ? "added" : ""}`} key={r[0]}>
+                <span>{added ? <Icon name="check" /> : <Icon name="camera" />}</span>
                 <p>
                   <b>{r[0]}</b>
-                  <small>{photos[i] ? "Foto anexada com sucesso" : r[1]}</small>
+                  <small>{added ? step === 6 ? `${auditPhotos.length} foto${auditPhotos.length === 1 ? "" : "s"} da exposição` : "Foto anexada" : r[1]}</small>
                 </p>
-                <em>{photos[i] ? "Refazer" : "Fotografar"}</em>
-                <input type="file" accept="image/*" capture="environment" multiple={step === 6} disabled={photoBusy} aria-label={`Anexar foto: ${r[0]}`} onChange={(e) => {
-                  if (step === 6) void attachEvidenceFiles(e.target.files, (added) => setPhotos((current) => [...current.filter(Boolean), ...added].slice(0, 10)));
-                  else void attachEvidence(e.target.files?.[0], (photo) => setPhotos((current) => current.map((value, index) => index === i ? photo : value)));
-                }} />
-              </label>
-            ))}
-            {step === 6 && <p className="photo-limit">{photos.filter(Boolean).length}/10 fotos anexadas · você pode selecionar várias imagens de uma vez.</p>}
-            {step === 6 && photos.filter(Boolean).length > 3 && <div className="audit-photo-grid">{photos.slice(3).filter(Boolean).map((photo, index) => <img key={index} className="field-evidence" src={photo} alt={`Foto adicional de auditoria ${index + 4}`} />)}</div>}
+                <em>{added ? step === 6 ? "Adicionar" : "Refazer" : "Fotografar"}</em>
+                <input type="file" accept="image/*" capture="environment" multiple={step === 6}
+                  disabled={!location.ready || photoBusy || (step === 6 && auditPhotos.length >= 8)} aria-label={`Anexar foto: ${r[0]}`} onChange={(e) => {
+                    const input = e.currentTarget;
+                    const done = step === 6
+                      ? attachEvidenceFiles(input.files, 8 - auditPhotos.length, (list) => setAuditPhotos((current) => [...current, ...list]))
+                      : attachEvidence(input.files?.[0], (photo) => setPhotoAt(i, photo));
+                    void done.finally(() => { input.value = ""; });
+                  }} />
+              </label>;
+            })}
+            {step !== 6 && photos[step - 1] && <Foto visita={visit.id} foto={photos[step - 1]} geo={geo} alt={`Foto anexada: ${step === 1 ? "freezers e armazenagem" : "produto em processo"}`} />}
+            {step === 6 && <>
+              <EvidenceList photos={auditPhotos} label="Foto da exposição final" visitId={visit.id} geo={geo} disabled={photoBusy}
+                onRemove={(index) => { touch(); setAuditPhotos((current) => current.filter((_, position) => position !== index)); }} />
+              <p className="photo-limit">{photos.filter(Boolean).length}/10 fotos na visita · você pode selecionar várias imagens de uma vez.</p>
+            </>}
           </section>
         )}
         {step === 4 && introductory && (
-          <>
+          <section className="visit-measurement">
             <StepHead
-              icon="check"
-              title="Pesquisa de satisfação"
-              text="Peça ao responsável da loja para avaliar o atendimento."
+              title="Encerramento técnico"
+              text="Registre quem acompanhou a visita na loja e os encaminhamentos combinados."
             />
             <div className="review">
               <p>
                 <Icon name="check" />
                 <span>
-                  <b>Check-in e geolocalização</b>
-                  <small>09:34 · Dentro do horário</small>
+                  <b>Check-in</b>
+                  <small>{checkInTime ? dateTime(checkInTime) : "Registrado"}</small>
                 </span>
               </p>
               <p>
-                <Icon name="check" />
+                <Icon name="clipboard" />
                 <span>
-                  <b>Checklist de QA</b>
-                  <small>Todos os campos preenchidos</small>
+                  <b>Atividades salvas</b>
+                  <small>{completedModules.length} de {visitModules.length}</small>
                 </span>
               </p>
               <p>
-                <Icon name="check" />
+                <Icon name="camera" />
                 <span>
-                  <b>Evidências fotográficas</b>
-                  <small>{photos.filter(Boolean).length} de 3 fotos selecionadas</small>
+                  <b>Fotos na visita</b>
+                  <small>{photos.filter(Boolean).length} anexada{photos.filter(Boolean).length === 1 ? "" : "s"}</small>
                 </span>
               </p>
             </div>
-            <button className={`new-need ${need ? "active" : ""}`} onClick={() => setNeed(!need)}>
+            <button type="button" className={`new-need ${need ? "active" : ""}`} aria-expanded={need} aria-controls="store-need"
+              onClick={() => { touch(); setNeed(!need); }}>
               <Icon name="bell" />
               <p>
                 <b>{need ? "Solicitação de mudança ativa" : "A loja pediu alguma mudança?"}</b>
@@ -3075,59 +3818,73 @@ function TechnicianApp({
               </p>
               <Icon name="chevron" />
             </button>
-            {need && <label className="feedback">Descreva a necessidade<textarea value={needText} onChange={(e) => setNeedText(e.target.value)} placeholder="Informe a demanda e o suporte necessário" /></label>}
+            {need && <label className="feedback" id="store-need">Descreva a necessidade<textarea value={needText} maxLength={2000}
+              onChange={(e) => { touch(); setNeedText(e.target.value); }} placeholder="Informe a demanda e o suporte necessário" /></label>}
             <label className="feedback">
               Feedback do gerente do PDV
-              <textarea value={feedback} onChange={(event) => setFeedback(event.target.value)} placeholder="Registre os principais pontos do alinhamento..." />
+              <textarea value={feedback} maxLength={2000} onChange={(event) => { touch(); setFeedback(event.target.value); }} placeholder="Registre os principais pontos do alinhamento..." />
             </label>
             <div className="form-grid">
-              <label>Nome do responsável<input value={confirmation.name} onChange={(e) => setConfirmation({ ...confirmation, name: e.target.value })} /></label>
-              <label>Cargo<input value={confirmation.role} onChange={(e) => setConfirmation({ ...confirmation, role: e.target.value })} /></label>
+              <label>Nome do responsável<input value={confirmation.name} autoComplete="off" autoCapitalize="words" maxLength={250}
+                onChange={(e) => { touch(); setConfirmation({ ...confirmation, name: e.target.value }); }} /></label>
+              <label>Cargo<input value={confirmation.role} autoComplete="off" maxLength={250}
+                onChange={(e) => { touch(); setConfirmation({ ...confirmation, role: e.target.value }); }} /></label>
             </div>
-          </>
+          </section>
         )}
       </main>
-      {requestModule && <Modal title="Solicitar edição de atividade" close={() => setRequestModule(null)}>
-        <form onSubmit={(event) => {
+      {requestModule && <Modal title="Solicitar edição de atividade" close={() => { if (!requestBusy) setRequestModule(null); }}>
+        <form onSubmit={async (event) => {
           event.preventDefault();
           const reason = String(new FormData(event.currentTarget).get("reason") ?? "").trim();
-          if (!reason || correctionRequests.some((record) => record.correction?.moduleId === requestModule.id)) return;
+          if (!reason || requestBusy || correctionRequests.some((record) => record.correction?.moduleId === requestModule.id)) return;
           const now = new Date();
-          onOccurrence({
-            id: now.getTime(), client: visit.client, code: visit.code, city: visit.city, tech: visit.tech,
+          setRequestBusy(true);
+          const saved = await onOccurrence({
+            id: localId(), client: visit.client, code: visit.code, city: visit.city, tech: visit.tech,
             date: visit.date, time: visit.time, kind: "Pedido de edição", status: "analysis", need: reason,
             correction: { visitId: visit.id, moduleId: requestModule.id },
             occurrence: { title: `Editar ${requestModule.title}`, source: "Revisão da visita", reporter: visit.tech, createdAt: now.toISOString(), visitId: visit.id },
-          });
-          setRequestModule(null);
+          }, "Pedido de edição enviado ao gestor", () => setRequestModule(null));
+          setRequestBusy(false);
+          if (saved) setRequestModule(null);
         }}>
           <p>{requestModule.title}</p>
-          <div className="form-grid"><label className="full">Motivo da correção<textarea name="reason" required onInput={(event) => event.currentTarget.setCustomValidity(event.currentTarget.value.trim() ? "" : "Informe o motivo da correção.")} /></label></div>
-          <div className="modal-actions"><button className="primary" type="submit">Enviar ao gestor</button></div>
+          <div className="form-grid"><label className="full">Motivo da correção<textarea name="reason" required maxLength={2000} onInput={(event) => event.currentTarget.setCustomValidity(event.currentTarget.value.trim() ? "" : "Informe o motivo da correção.")} /></label></div>
+          <div className="modal-actions"><button className="primary" type="submit" disabled={requestBusy}>{requestBusy ? "Enviando…" : "Enviar ao gestor"}</button></div>
         </form>
       </Modal>}
+      {canReportOccurrence && occurrenceOpen && <OccurrenceForm
+        store={visit}
+        close={() => setOccurrenceOpen(false)}
+        save={(record) => onOccurrence(record, undefined, () => setOccurrenceOpen(false))}
+      />}
       {step !== 0 && <footer className="step-footer">
         {photoError && <p className="step-pending" role="alert">{photoError}</p>}
-        {(!question || response?.answer === "Desvio") && !canNext && <p className="step-pending" id="step-pending" role="status">{photoBusy ? "Preparando evidência…" : missing[0]}</p>}
-        <button className="back-step" disabled={photoBusy} onClick={() => {
+        {submissionNote}
+        {(!question || response?.answer === "Desvio") && !canNext && !submission && <p className="step-pending" id="step-pending" role="status">{photoBusy ? "Preparando evidência…" : missing[0]}</p>}
+        <button type="button" className="back-step" disabled={photoBusy || sending} onClick={() => {
           if (evidenceStep) changeQuestion(0, true);
           else if (questionIndex === 1 && (step === 1 || step === 2)) changeQuestion(-1, true);
           else if (questionIndex > 1 || (questionIndex === 1 && step === 4)) changeQuestion(questionIndex - 1);
-          else changeStep(0);
+          else {
+            setSubmission(null);
+            changeStep(0);
+          }
         }}>
           Voltar
         </button>
-        {(!question || response?.answer === "Desvio") && <button className="tech-primary" disabled={!canNext} aria-describedby={!canNext ? "step-pending" : undefined} onClick={next}>
-          {step === 1 && introductory ? "Continuar para a foto" : step === 2 && introductory ? "Continuar para a foto" : question || hasNextQuestion ? "Continuar" : step === 6
-            ? "Enviar para revisão"
-            : step === 0 && !started
-              ? "Aguardando check-in"
-              : "Salvar atividade"}
+        {(!question || response?.answer === "Desvio") && <button type="button" className="tech-primary" disabled={!canNext} data-sending={sending} aria-describedby={!canNext && !submission ? "step-pending" : undefined} onClick={next}>
+          {sending ? "Enviando…" : step === 1 && introductory ? "Continuar para a foto" : step === 2 && introductory ? "Continuar para a foto" : question || hasNextQuestion ? "Continuar" : failed
+            ? "Tentar novamente"
+            : step === 6
+              ? "Enviar para revisão"
+              : approvedCorrection ? "Enviar correção" : "Salvar atividade"}
           <Icon name="chevron" />
         </button>}
       </footer>}
       {toast && (
-        <div className="toast">
+        <div className="toast" role="status">
           <Icon name="check" />
           {toast}
         </div>
@@ -3138,15 +3895,17 @@ function TechnicianApp({
 function OccurrenceForm({ store, close, save }: {
   store: Visit;
   close: () => void;
-  save: (record: Visit) => void;
+  save: (record: Visit) => Promise<boolean>;
 }) {
   const [source, setSource] = useState("Verificação do técnico");
   const [intervention, setIntervention] = useState("");
+  const [busy, setBusy] = useState(false);
   const reported = source === "Relato do mercado";
   return (
-    <Modal title="Registrar ocorrência" close={close}>
-      <form onSubmit={(event) => {
+    <Modal title="Registrar ocorrência" close={() => { if (!busy) close(); }}>
+      <form onSubmit={async (event) => {
         event.preventDefault();
+        if (busy) return;
         const fields = new FormData(event.currentTarget);
         const title = String(fields.get("title") ?? "").trim();
         const description = String(fields.get("description") ?? "").trim();
@@ -3156,14 +3915,16 @@ function OccurrenceForm({ store, close, save }: {
         if (!title || !description || !intervention || (reported && !reporter)) return;
         if (intervention === "yes" && (!action || !outcome)) return;
         const now = new Date();
-        save({
-          id: now.getTime(),
+        setBusy(true);
+        // O formulário continua aberto e preenchido até o servidor confirmar.
+        await save({
+          id: localId(),
           client: store.client,
           code: store.code,
           city: store.city,
           tech: store.tech,
-          date: now.toLocaleDateString("pt-BR"),
-          time: now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }),
+          date: now.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" }),
+          time: now.toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }),
           kind: "Ocorrência",
           status: "planned",
           need: description,
@@ -3172,6 +3933,7 @@ function OccurrenceForm({ store, close, save }: {
             intervention: intervention === "yes" ? { action, outcome } : { action: "Nenhuma intervenção", outcome: "Não se aplica" },
           },
         });
+        setBusy(false);
       }}>
         <p>Registre cada ajuste, teste ou correção que você fizer, mesmo quando resolver o problema na hora. Identifique o equipamento ou ponto afetado e descreva como ele estava antes e depois.</p>
         <div className="form-grid">
@@ -3184,8 +3946,8 @@ function OccurrenceForm({ store, close, save }: {
               <option>Relato do mercado</option>
             </select>
           </label>
-          {reported && <label className="full">Quem relatou<input name="reporter" required pattern=".*\\S.*" /></label>}
-          <label className="full">O que aconteceu?<input name="title" placeholder="Ex.: forno parou durante o assamento" required pattern=".*\\S.*" /></label>
+          {reported && <label className="full">Quem relatou<input name="reporter" required pattern=".*\S.*" /></label>}
+          <label className="full">O que aconteceu?<input name="title" placeholder="Ex.: forno parou durante o assamento" required pattern=".*\S.*" /></label>
           <label className="full">Estado inicial<textarea name="description" required placeholder="Ex.: forno 02 desligava ao iniciar o ciclo." onInput={(event) => {
             const field = event.currentTarget;
             field.setCustomValidity(field.value.trim() ? "" : "Descreva a ocorrência.");
@@ -3198,29 +3960,24 @@ function OccurrenceForm({ store, close, save }: {
             </select>
           </label>
           {intervention === "yes" && <>
-            <label className="full">O que você fez?<input name="action" required pattern=".*\\S.*" placeholder="Ex.: reiniciei o forno 02 e rodei um ciclo de teste." /></label>
-            <label className="full">Como ficou após o serviço?<input name="outcome" required pattern=".*\\S.*" placeholder="Ex.: completou um ciclo; manutenção ainda pendente." /></label>
+            <label className="full">O que você fez?<input name="action" required pattern=".*\S.*" placeholder="Ex.: reiniciei o forno 02 e rodei um ciclo de teste." /></label>
+            <label className="full">Como ficou após o serviço?<input name="outcome" required pattern=".*\S.*" placeholder="Ex.: completou um ciclo; manutenção ainda pendente." /></label>
           </>}
         </div>
         <div className="modal-actions">
-          <button type="button" onClick={close}>Cancelar</button>
-          <button className="primary" type="submit">Salvar ocorrência</button>
+          <button type="button" onClick={close} disabled={busy}>Cancelar</button>
+          <button className="primary" type="submit" disabled={busy}>{busy ? "Enviando…" : "Salvar ocorrência"}</button>
         </div>
       </form>
     </Modal>
   );
 }
 
-function StepHead({ icon, title, text }: { icon: IconName; title: string; text: string }) {
+function StepHead({ title, text }: { title: string; text: string }) {
   return (
     <div className="step-head">
-      <span>
-        <Icon name={icon} />
-      </span>
-      <div>
-        <h1>{title}</h1>
-        <p>{text}</p>
-      </div>
+      <h1>{title}</h1>
+      <p>{text}</p>
     </div>
   );
 }
