@@ -18,12 +18,12 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-export async function request<T>(route: string, data?: unknown, key?: string): Promise<T> {
+export async function request<T>(route: string, data?: unknown, key?: string, background = false): Promise<T> {
   const response = await fetch("/api/" + route, {
     method: data === undefined ? "GET" : "POST",
     credentials: "same-origin",
     cache: "no-store",
-    headers: data === undefined ? { "X-Sabor-Fotos": "referencia" } : {
+    headers: data === undefined ? { "X-Sabor-Fotos": "referencia", ...(background ? { "X-Sabor-Fundo": "1" } : {}) } : {
       "X-Sabor-Fotos": "referencia",
       "Content-Type": "application/json",
       ...(key ? { "Idempotency-Key": key } : {}),

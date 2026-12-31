@@ -31,3 +31,12 @@ self.addEventListener('fetch', (event) => {
     }
   })())
 })
+
+// Toque no aviso: volta para o app já aberto.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  event.waitUntil((async () => {
+    const [client] = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    return client ? client.focus() : self.clients.openWindow('/')
+  })())
+})

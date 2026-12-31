@@ -137,7 +137,7 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
       FROM ${schema}.pessoas p
       WHERE ${validSession}
       RETURNING p.id, p.email, p.name, p.role` : `
-      SELECT p.id FROM ${schema}.sessoes s JOIN ${schema}.pessoas p ON p.id = s.pessoa_id
+      SELECT p.id, p.email, p.name, p.role FROM ${schema}.sessoes s JOIN ${schema}.pessoas p ON p.id = s.pessoa_id
       WHERE ${validSession}`, [hash]);
     if (!result.rows[0]) fail(401, "Entre novamente para continuar.");
     return result.rows[0];
@@ -309,7 +309,9 @@ export function createApp({ db, origin, authUrl, authKey, adminKey, auditSecret,
 
   app.get("/api/operacao", watchSession, async (req, res) => {
     if (!token(req)) fail(401, "Entre novamente para continuar.");
-    res.json(await transaction(async (conn) => snapshot(conn, await session(conn, req), lightPhotos(req))));
+    // A consulta automática do painel não renova a sessão: sem uso, ela expira como antes.
+    const touch = req.get("x-sabor-fundo") !== "1";
+    res.json(await transaction(async (conn) => snapshot(conn, await session(conn, req, touch), lightPhotos(req))));
   });
 
   app.get("/api/fotos/:id", watchSession, async (req, res) => {

@@ -9,6 +9,7 @@ import checklist from '../shared/checklist.json' with { type: 'json' };
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { createApp } from '../server/app.mjs';
+import { avisosDe } from '../src/avisos.ts';
 const db = new PGlite();
 const server = createServer();
 server.listen(0, '127.0.0.1');
@@ -190,6 +191,14 @@ try {
   let releaseCheckin;
   const checkinHeld = new Promise((resolve) => { releaseCheckin = resolve; });
   await page.route('**/api/operacao', async (route) => { await checkinHeld; await route.continue(); });
+  // Painel aberto em outro aparelho: deve se atualizar sozinho e avisar da abertura.
+  const panel = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  panel.on('pageerror', (error) => errors.push(error.message));
+  await panel.goto(origin);
+  await panel.getByRole('textbox', { name: 'E-mail' }).fill(manager[1]);
+  await panel.getByLabel('Senha').fill('fixture');
+  await panel.getByRole('button', { name: 'Entrar', exact: true }).click();
+  await panel.getByRole('button', { name: /^Notificações/ }).waitFor();
   await page.getByRole('button', { name: /iniciar visita e registrar check-in/i }).click();
   await page.getByRole('button', { name: 'Registrando check-in…' }).waitFor();
   await page.waitForTimeout(700);
@@ -198,6 +207,25 @@ try {
   releaseCheckin();
   await page.getByText(/Check-in registrado pelo servidor/).waitFor();
   await page.unroute('**/api/operacao');
+  await panel.getByText(/Atendimento iniciado: Padaria de Teste\. .+ fez o check-in\./).waitFor({ timeout: 30000 });
+  await panel.getByRole('button', { name: /^Notificações \([1-9]/ }).click();
+  await panel.getByRole('dialog', { name: 'Notificações' }).getByText('Atendimento iniciado: Padaria de Teste').waitFor();
+  // A consulta automática não renova a sessão parada.
+  const [seen] = (await db.query('select max(last_seen_at) as at from sabor_arte.sessoes where pessoa_id = $1', [manager[0]])).rows;
+  await panel.evaluate(() => fetch('/api/operacao', { headers: { 'X-Sabor-Fundo': '1' } }));
+  assert.deepEqual((await db.query('select max(last_seen_at) as at from sabor_arte.sessoes where pessoa_id = $1', [manager[0]])).rows, [seen]);
+  await panel.close();
+  // Atraso: 15 minutos depois do horário, só para visita sem check-in.
+  const late = { id: 1, client: 'Loja', tech: 'Ana', date: '31/12/2026', time: '09:00', status: 'planned' };
+  const titles = (visit, at) => avisosDe([visit], new Date(at), () => '').map((item) => item.title);
+  assert.deepEqual(titles(late, '2026-12-31T09:14:00-03:00'), []);
+  assert.deepEqual(titles(late, '2026-12-31T09:16:00-03:00'), ['Atraso: Loja']);
+  assert.deepEqual(titles({ ...late, status: 'progress', checkedIn: true }, '2026-12-31T12:00:00-03:00'), []);
+  // Validade: avisa com 7 dias ou menos entre o preenchimento e o vencimento.
+  const filled = { ...late, status: 'analysis', checkedIn: true, modules: [{ id: 2, savedAt: '2026-12-31T13:00:00Z' }] };
+  const expiring = (expiry) => titles({ ...filled, report: { lot: 'L1', expiry, sentAt: '2026-12-31T14:00:00Z' } }, '2026-12-31T12:00:00-03:00')
+    .includes('Validade próxima: Loja');
+  assert.deepEqual(['2026-12-20', '2026-12-31', '2027-01-07', '2027-01-08'].map(expiring), [true, true, true, false]);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   // Com movimento reduzido, nenhuma animação roda e a jornada continua igual.
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });

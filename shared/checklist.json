@@ -13,12 +13,12 @@
       "Verifique se o equipamento está sendo usado conforme orientação e sem adaptações ou sobrecarga."
     ],
     [
-      "Existem produtos abertos e fora da embalagem original?",
-      "Procure produtos sem proteção, identificação ou acondicionamento adequado."
+      "Os produtos estão na embalagem original ou bem acondicionados?",
+      "Marque Desvio se houver produto aberto, sem proteção, identificação ou acondicionamento adequado."
     ],
     [
-      "Existem produtos vencidos ou próximos do vencimento?",
-      "Confira as datas dos produtos e sinalize os que precisam de ação imediata."
+      "Todos os produtos estão dentro da validade, com mais de 7 dias para vencer?",
+      "Confira as datas. Marque Desvio se houver produto vencido ou que vença em até 7 dias."
     ]
   ],
   "2": [
@@ -47,12 +47,12 @@
       "Observe higiene das mãos, utensílios, superfícies, organização e prevenção de contaminação cruzada."
     ],
     [
-      "Existem perdas de produto por erro de processo?",
-      "Converse com a equipe e compare os registros de produção, descarte e desvios observados."
+      "A produção está sem perdas por erro de processo?",
+      "Converse com a equipe e compare produção e descarte. Marque Desvio se houve perda por erro de processo."
     ],
     [
-      "Existem perdas por excesso de produção?",
-      "Compare a quantidade produzida com a venda e os descartes do período observado."
+      "A produção está sem perdas por excesso de produção?",
+      "Compare produção, venda e descarte do período. Marque Desvio se sobrou produto que virou perda."
     ]
   ],
   "3": [

@@ -41,6 +41,7 @@ const TEXTOS: Record<(typeof DOCUMENTOS)[number], [string, string[]][]> = {
       "Um cookie de sessão, necessário para manter o acesso. Vale por até 8 horas e expira após 30 minutos sem uso.",
       "A aparência escolhida (claro, escuro ou do sistema) e a marcação de que a apresentação inicial já foi vista.",
       "Os arquivos da própria interface, para o app abrir mais rápido.",
+      "Se a gestão autorizar os avisos do navegador, essa permissão fica registrada no aparelho.",
     ]],
     ["O que não usamos", ["Não há cookies de publicidade nem de rastreamento. Visitas, respostas e fotos não são guardadas no armazenamento permanente do navegador."]],
   ],

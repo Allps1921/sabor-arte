@@ -2,6 +2,7 @@ import { useCallback, createContext, useContext, useEffect, useMemo, useRef, use
 import { ApiError, InviteForm, ManageTechnician, RenewLink, SetPassword, SignIn, demo, request, useOperation, type Operation } from "./operacao";
 import { Apresentacao, Cortina, Selo, apresentacaoVista, useQuadros, type Quadro } from "./quadros";
 import { currentPosition, formatCep, formatCnpj, stampPlace, useLocationGate } from "./local";
+import { DIAS_DE_VALIDADE, avisosDe, diasParaVencer, useAvisos } from "./avisos";
 import { useArrasteParaFechar } from "./arraste";
 import { DOCUMENTOS, Documento } from "./textos";
 import { Foto, FotosContext, criarFotos } from "./fotos";
@@ -689,6 +690,9 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
         }
       }
       if (generation !== session.current) return false;
+      // O que o próprio gestor moveu não volta como aviso.
+      const changed = new Set((change.visits ?? []).map((item) => item.data.id));
+      avisos.ignorar((state.visits ?? []).map((row) => row.data).filter((visit) => changed.has(visit.id)));
       accept(state);
       confirm?.();
       notify(message);
@@ -780,13 +784,13 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
   }
   // A leitura silenciosa (ao voltar para a aba) não bloqueia a tela nem mostra erro:
   // só traz o que outra pessoa gravou. A leitura manual mostra o resultado.
-  async function refresh(silent = false) {
+  async function refresh(silent = false, background = false) {
     if (!operation || saving.current || (silent && (pending || operation.person.role === "tech"))) return;
     const requestId = ++snapshotRequest.current;
     const generation = session.current;
     if (!silent) { setPending("refresh"); setSaveError(""); }
     try {
-      const state = await request<OperationState>("operacao");
+      const state = await request<OperationState>("operacao", undefined, undefined, background);
       if (generation !== session.current || requestId !== snapshotRequest.current) return;
       accept(state);
       if (!silent) notify("Dados atualizados");
@@ -830,6 +834,9 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
   }, [active]);
   useEffect(() => { if (demo) localStorage.setItem("sabor-e-arte.visits", JSON.stringify(demoVisits.map(withoutEvidence))); }, [demoVisits]);
   useEffect(() => { if (demo) localStorage.setItem("sabor-e-arte.checklist-config", JSON.stringify(demoChecklist)); }, [demoChecklist]);
+  const avisos = useAvisos(visits, operation?.person.role === "manager",
+    (id) => visitModules.find((module) => module.id === id)?.title ?? "atividade",
+    (idle) => { if (!pending && !retry) void refresh(true, idle); }, notify);
   const operationStatus = <>
     {pending && <div className="toast" role="status">{pending === "refresh" ? "Atualizando dados do servidor…" : "Salvando no servidor…"}</div>}
     {(saveError || authError) && <div className="operation-error" role="alert">
@@ -960,13 +967,13 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
           <button
             type="button"
             className={`notify ${notificationsOpen ? "is-open" : ""}`}
-            aria-label={`Notificações (${alerts.length})`}
+            aria-label={`Notificações (${alerts.length + avisos.unread.length})`}
             aria-haspopup="dialog"
             aria-expanded={notificationsOpen}
             onClick={() => setNotificationsOpen((open) => !open)}
           >
             <Icon name="bell" />
-            {!!alerts.length && <i>{alerts.length}</i>}
+            {!!(alerts.length + avisos.unread.length) && <i>{alerts.length + avisos.unread.length}</i>}
           </button>
           <ThemeToggle className="topbar-theme" />
           {operation ? <>
@@ -1064,7 +1071,7 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
           <Documento nome={settingsSection} />
         )}
       </Modal>}
-      {notificationsOpen && <Modal title="Notificações" close={() => setNotificationsOpen(false)}>
+      {notificationsOpen && <Modal title="Notificações" close={() => { avisos.markRead(); setNotificationsOpen(false); }}>
         <div className="notification-panel">
           <p className="notification-intro">Acompanhe alertas e solicitações que precisam de atenção no quadro de operações.</p>
           {alerts.length ? <ul className="notification-list">{alerts.map((visit) => (
@@ -1073,6 +1080,19 @@ function Workspace({ operation, token: publicSurveyToken, onUpdate, session, onS
               <span><b>{visit.occurrence?.title ?? visit.client}</b><small>{visit.alert ?? visit.need}</small><em>Abrir no Kanban →</em></span>
             </button></li>
           ))}</ul> : <div className="notification-empty"><Icon name="check" /><b>Tudo em dia</b><span>Nenhuma pendência aberta no momento.</span></div>}
+          {avisos.permission === "default" && <button type="button" className="secondary" onClick={() => void avisos.askPermission()}>Ativar avisos do navegador</button>}
+          {!!avisos.list.length && <>
+            <h3>Atividade recente</h3>
+            <ul className="notification-list">{avisos.list.slice(0, 30).map((aviso) => {
+              const visit = visits.find((item) => item.id === aviso.visitId);
+              return <li key={aviso.key} data-unread={avisos.unread.includes(aviso.key)}>
+                <button type="button" className="secondary" onClick={() => { avisos.markRead(); if (visit) openInKanban(visit); }}>
+                  <span className="notification-dot" aria-hidden="true"><Icon name={aviso.urgente ? "alert" : "bell"} /></span>
+                  <span><b>{aviso.title}</b><small>{aviso.text}</small><em>{new Date(aviso.at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" })}</em></span>
+                </button>
+              </li>;
+            })}</ul>
+          </>}
         </div>
       </Modal>}
       {toast && (
@@ -1339,56 +1359,75 @@ function Dashboard({
     ? `${new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 1 }).format(part / total)}`
     : "—";
   const stageTitle = (visit: Visit) => columns.find((column) => column.id === visit.status)?.title ?? visit.status;
+  const late = avisosDe(operation, new Date(), () => "").filter((item) => item.urgente);
+  const byId = new Map(operation.map((visit) => [visit.id, visit]));
+  const review = operation.filter((visit) => visit.status === "analysis");
   const todayStatuses = [
-    { label: "Agendadas", count: todayVisits.length, tone: "blue", action: goOps },
-    { label: "Em loja", count: todayVisits.filter((visit) => visit.checkedIn && !visit.report && visit.status === "progress").length, tone: "gold", action: goOps },
-    { label: "Realizadas", count: todayVisits.filter((visit) => visit.report || visit.status === "done").length, tone: "green", action: goOps },
-    { label: "Com pendência", count: todayVisits.filter((visit) => visit.status !== "done" && (visit.alert || visit.need)).length, tone: "red", action: goAlerts },
+    { label: "Visitas hoje", count: todayVisits.length, tone: "blue", action: goOps },
+    { label: "Em andamento", count: scheduled.filter((visit) => visit.status === "progress" && !visit.report).length, tone: "gold", action: goOps },
+    { label: "Para aprovar", count: review.length, tone: "green", action: goOps },
+    { label: "Atrasadas", count: late.filter((item) => item.urgente === "atraso").length, tone: "red", action: goOps },
   ];
+  // O que pede ação, do mais urgente ao menos urgente.
+  const attention = [
+    ...late.map((item) => ({ key: item.key, visit: byId.get(item.visitId)!, tone: "red", title: item.title, text: item.text, order: item.urgente === "validade" ? 0 : 1 })),
+    ...review.map((visit) => {
+      const found = currentReport(visit)?.checks?.filter((check) => check.answer === "Desvio").length ?? 0;
+      return { key: `${visit.id}:revisao`, visit, tone: found ? "gold" : "green", title: `Aprovar: ${visit.client}`,
+        text: `${visit.tech}${found ? ` · ${found} ${found === 1 ? "desvio" : "desvios"}` : " · sem desvios"}`, order: found ? 2 : 4 };
+    }),
+    ...pending.filter((visit) => visit.status !== "analysis").map((visit) => ({ key: `${visit.id}:pendencia`, visit, tone: "gold",
+      title: visit.occurrence?.title ?? visit.client, text: visit.alert ?? visit.need ?? "", order: 3 })),
+  ].sort((a, b) => a.order - b.order);
+  const occurrences = operation.filter((visit) => visit.occurrence && visit.status !== "done").length;
   const now = new Date();
   const weekday = now.toLocaleDateString("pt-BR", { weekday: "long", timeZone: "America/Sao_Paulo" });
   const dayLabel = now.toLocaleDateString("pt-BR", { day: "numeric", month: "long", timeZone: "America/Sao_Paulo" });
+  const lossChecked = reportsInPeriod.filter((visit) => currentReport(visit)?.checks?.some((check) => lossPattern.test(check.question)));
+  const lossFound = lossChecked.filter((visit) => currentReport(visit)?.checks?.some((check) => lossPattern.test(check.question) && check.answer === "Desvio"));
   return (
     <>
-      <section className="today-hero" aria-labelledby="today-title">
-        <div className="today-hero-head">
-          <div>
-            <h1 id="today-title">Hoje</h1>
-            <p className="today-date">{weekday}, {dayLabel}</p>
-          </div>
-          <button type="button" className="primary today-cta" onClick={goOps}>Abrir Operações <Icon name="chevron" size={16} /></button>
+      <div className="dash-head">
+        <div>
+          <h1>Hoje</h1>
+          <p>{weekday}, {dayLabel}</p>
         </div>
-        <div className="today-stats" role="group" aria-label="Situação das visitas de hoje">
-          {todayStatuses.map(({ label, count, tone, action }) => (
-            <button type="button" key={label} className="today-stat" onClick={action}>
-              <span><i className={tone} aria-hidden="true" />{label}</span>
-              <strong>{count}</strong>
+        <button type="button" className="primary" onClick={goOps}>Abrir Operações <Icon name="chevron" size={16} /></button>
+      </div>
+      <div className="dash-stats" role="group" aria-label="Situação das visitas">
+        {todayStatuses.map(({ label, count, tone, action }) => (
+          <button type="button" key={label} className="card dash-stat" data-tone={tone} data-zero={!count} onClick={action}>
+            <strong>{count}</strong>
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
+      <div className="dash-grid">
+        <section className="card dash-panel" aria-label="Precisa da sua atenção">
+          <CardHead title="Precisa da sua atenção" />
+          {attention.slice(0, 6).map((item) => (
+            <button type="button" key={item.key} className="dash-row" data-tone={item.tone} onClick={() => openVisit(item.visit)}>
+              <i aria-hidden="true" />
+              <span><b>{item.title}</b><small>{item.text}</small></span>
               <Icon name="chevron" size={16} />
             </button>
           ))}
-        </div>
-      </section>
-      <div className="today-grid">
-        <section className="card today-agenda" aria-label="Visitas de hoje">
-          <CardHead title="Agenda" />
-          <div className="timeline">
-            {todayVisits.map((visit) => (
-              <button type="button" key={visit.id} onClick={() => openVisit(visit)} aria-label={`${visit.time} · ${visit.client} · ${visit.tech} · ${stageTitle(visit)}`}>
-                <time>{visit.time}</time><span className="pulse gold" />
-                <p><b>{visit.client}</b><small>{visit.tech}</small></p>
-                <em className="tag gold">{stageTitle(visit)}</em>
-              </button>
-            ))}
-            {!todayVisits.length && <p className="today-empty">Nenhuma visita no filtro atual.</p>}
-          </div>
+          {!attention.length && <p className="dash-empty">Nada pendente agora.</p>}
+          {attention.length > 6 && <button type="button" className="link-btn" onClick={goOps}>Mais {attention.length - 6} no quadro <Icon name="chevron" size={14} /></button>}
+          <button type="button" className="link-btn" onClick={goReports}>Relatórios de campo{occurrences ? ` · ${occurrences} ${occurrences === 1 ? "ocorrência aberta" : "ocorrências abertas"}` : ""} <Icon name="chevron" size={14} /></button>
         </section>
-        <section className="card today-pending" aria-label="Pendências operacionais">
-          <CardHead title="Pendências operacionais" />
-          <div className="today-pending-list">
-            <button type="button" onClick={goOps}><i className="red" aria-hidden="true" /><strong>{operation.filter((visit) => visit.occurrence && visit.status !== "done").length}</strong><span>Ocorrências abertas</span><Icon name="chevron" /></button>
-            <button type="button" onClick={goAlerts}><i className="gold" aria-hidden="true" /><strong>{pending.length}</strong><span>Com alerta ou solicitação</span><Icon name="chevron" /></button>
-          </div>
-          <button type="button" className="link-btn" onClick={goReports}>Abrir relatórios de campo <Icon name="chevron" size={14} /></button>
+        <section className="card dash-panel" aria-label="Visitas de hoje">
+          <CardHead title="Visitas de hoje" />
+          {todayVisits.map((visit) => {
+            const done = visit.report ? 6 : visit.modules?.length ?? 0;
+            return <button type="button" key={visit.id} className="dash-row dash-visit" onClick={() => openVisit(visit)} aria-label={`${visit.time} · ${visit.client} · ${visit.tech} · ${stageTitle(visit)} · ${done} de 6 atividades`}>
+              <time>{visit.time}</time>
+              <span><b>{visit.client}</b><small>{visit.tech} · {stageTitle(visit)}</small>
+                <span className="dash-progress" aria-hidden="true"><span style={{ width: `${(done / 6) * 100}%` }} /></span></span>
+              <em>{done}/6</em>
+            </button>;
+          })}
+          {!todayVisits.length && <p className="dash-empty">Nenhuma visita para hoje neste filtro.</p>}
         </section>
       </div>
       <div className="today-section-head">
@@ -1397,14 +1436,11 @@ function Dashboard({
       </div>
       <div className="kpis">
         <Kpi icon="check" label="Conformidade do checklist" value={percent(checks.length - deviations.length, checks.length)}
-          note={checks.length ? `${checks.length} respostas classificadas em campo` : "Aguardando respostas de campo"} tone="green" />
+          note={checks.length ? `${deviations.length} ${deviations.length === 1 ? "desvio" : "desvios"} em ${checks.length} ${checks.length === 1 ? "resposta" : "respostas"}` : "Aguardando respostas de campo"} tone="green" />
         <Kpi icon="route" label="Visitas realizadas" value={percent(completed.length, scheduledInPeriod.length)}
           note={`${completed.length} de ${scheduledInPeriod.length} agendadas`} tone="blue" />
-        <Kpi icon="chart" label="Visitas com perda informada" value={percent(reportsInPeriod.filter((visit) => currentReport(visit)?.checks?.some((check) =>
-          /erro de processo|excesso de produção/i.test(check.question) && check.answer === "Desvio",
-        )).length, reportsInPeriod.filter((visit) => currentReport(visit)?.checks?.some((check) =>
-          /erro de processo|excesso de produção/i.test(check.question) && ["Conforme", "Desvio"].includes(check.answer),
-        )).length)} note="Perda por processo ou excesso de produção" tone="gold" />
+        <Kpi icon="chart" label="Visitas com perda informada" value={percent(lossFound.length, lossChecked.length)}
+          note="Perda por processo ou excesso de produção" tone="gold" />
         <Kpi icon="check" label="Satisfação dos clientes"
           value={surveys.length ? `${(surveys.reduce((sum, stars) => sum + stars * 2, 0) / surveys.length).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}/10` : "—"}
           note={surveys.length ? `${surveys.length} respostas de pesquisa` : "Aguardando pesquisas"} tone="green" />
@@ -2786,7 +2822,7 @@ function ChecklistSettings({ config, save, close }: { config: ChecklistConfig; s
     await save(draft);
     setBusy(false);
   }}>
-    <p className="settings-help">Personalize as perguntas exibidas em campo. Use uma pergunta objetiva e uma orientação prática para reduzir respostas automáticas.</p>
+    <p className="settings-help">Escreva cada pergunta de modo que “Conforme” seja sempre o resultado bom. Personalize as perguntas exibidas em campo. Use uma pergunta objetiva e uma orientação prática para reduzir respostas automáticas.</p>
     <div className="checklist-editor">
       {activeModule === null ? <div className="checklist-module-list">
         <p className="checklist-section-label">Selecione um módulo para editar suas perguntas</p>
@@ -3632,6 +3668,9 @@ function TechnicianApp({
               <label>Lote do produto<input value={lot} onChange={(e) => { touch(); setLot(e.target.value); }}
                 autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={120} enterKeyHint="next" /></label>
               <label>Validade<input type="date" value={expiry} onChange={(e) => { touch(); setExpiry(e.target.value); }} /></label>
+              {/^\d{4}-\d{2}-\d{2}$/.test(expiry) && diasParaVencer(expiry) <= DIAS_DE_VALIDADE && <p className="expiry-warning full" role="status">
+                {diasParaVencer(expiry) < 0 ? "Este lote está vencido." : "Este lote vence em até 7 dias."} A gestão será avisada quando você salvar a atividade.
+              </p>}
             </div>
           </section>
         )}
